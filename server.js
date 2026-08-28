@@ -11,7 +11,7 @@
  * adapters so the API works in DEMO mode when no hardware is
  * actually present.
  */
-
+require("dotenv").config();
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
@@ -22,7 +22,11 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
+const telegram = require("./telegram");
 
+telegram.initTelegram(processCommand);
+
+telegram.sendInfo("AI Sentinel Telegram connection successful.");
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
@@ -31,7 +35,8 @@ const CONFIG = {
   esp32: {
     enabled: process.env.ESP32_ENABLED === "1",
     host: process.env.ESP32_HOST || "192.168.1.100",
-    port: process.env.ESP32_PORT || 80,
+    port: Number(process.env.ESP32_PORT || 80),
+    apiKey: process.env.ESP32_API_KEY || "CHANGE_THIS_SECRET",
   },
   ollama: {
     endpoint: process.env.OLLAMA_ENDPOINT || "http://127.0.0.1:11434",
@@ -46,13 +51,18 @@ const OLLAMA_CHECK_TTL = 15000; // re-check at most every 15s, and when stale
 
 async function checkOllama() {
   const now = Date.now();
-  if (ollamaReachable !== undefined && now - ollamaReachableAt < OLLAMA_CHECK_TTL) {
+  if (
+    ollamaReachable !== undefined &&
+    now - ollamaReachableAt < OLLAMA_CHECK_TTL
+  ) {
     return ollamaReachable;
   }
   try {
     const c = new AbortController();
     const t = setTimeout(() => c.abort(), 3000);
-    const r = await fetch(`${CONFIG.ollama.endpoint}/api/tags`, { signal: c.signal });
+    const r = await fetch(`${CONFIG.ollama.endpoint}/api/tags`, {
+      signal: c.signal,
+    });
     clearTimeout(t);
     ollamaReachable = r.ok;
   } catch (e) {
@@ -80,9 +90,30 @@ const systemState = {
 };
 
 const devices = [
-  { id: "bedlight", name: "Bed Light", type: "light", pin: 5, state: false, online: CONFIG.esp32.enabled },
-  { id: "fan", name: "Room Fan", type: "fan", pin: 4, state: false, online: CONFIG.esp32.enabled },
-  { id: "relay1", name: "Relay 1", type: "relay", pin: 15, state: false, online: CONFIG.esp32.enabled },
+  {
+    id: "bedlight",
+    name: "Bed Light",
+    type: "light",
+    pin: 5,
+    state: false,
+    online: CONFIG.esp32.enabled,
+  },
+  {
+    id: "fan",
+    name: "Room Fan",
+    type: "fan",
+    pin: 4,
+    state: false,
+    online: CONFIG.esp32.enabled,
+  },
+  {
+    id: "relay1",
+    name: "Relay 1",
+    type: "relay",
+    pin: 15,
+    state: false,
+    online: CONFIG.esp32.enabled,
+  },
   { id: "camera", name: "Camera", type: "camera", state: false, online: false },
 ];
 
@@ -129,44 +160,238 @@ const IOT_ACTIONS = {
   relay1: { ON: "RELAY1_ON", OFF: "RELAY1_OFF" },
 };
 
-function hardwareAvailable() {
-  return CONFIG.esp32.enabled;
+let esp32Reachable = false;
+let esp32LastCheck = 0;
+
+const ESP32_CHECK_TTL = 5000;
+
+async function checkESP32() {
+  if (!CONFIG.esp32.enabled) {
+    esp32Reachable = false;
+    return false;
+  }
+
+  const now = Date.now();
+
+  if (now - esp32LastCheck < ESP32_CHECK_TTL) {
+    return esp32Reachable;
+  }
+
+  esp32LastCheck = now;
+
+  try {
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 3000);
+
+    const response = await fetch(
+      `http://${CONFIG.esp32.host}:${CONFIG.esp32.port}/api/status`,
+      {
+        method: "GET",
+        signal: controller.signal,
+      },
+    );
+
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      esp32Reachable = false;
+      return false;
+    }
+
+    const data = await response.json();
+
+    esp32Reachable =
+      data?.success === true &&
+      data?.device === "AI_SENTINEL_ESP32" &&
+      data?.wifi?.connected === true;
+
+    return esp32Reachable;
+  } catch (error) {
+    esp32Reachable = false;
+    return false;
+  }
 }
 
 async function executeHardware(commandResult) {
-  // Placeholder for real ESP32 communication.
-  // Today: simulate success/failure based on hardware availability.
-  return hardwareAvailable() ? "success" : "failed";
+  const esp32Up = await checkESP32();
+
+  if (!esp32Up) {
+    return "failed";
+  }
+
+  try {
+    const response = await fetch(
+      `http://${CONFIG.esp32.host}:${CONFIG.esp32.port}/api/command`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": CONFIG.esp32.apiKey,
+        },
+        body: JSON.stringify({
+          command: commandResult.command,
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      return "failed";
+    }
+
+    const data = await response.json();
+
+    return data?.success === true ? "success" : "failed";
+  } catch (error) {
+    console.error("[ESP32] Command error:", error);
+    esp32Reachable = false;
+    return "failed";
+  }
 }
 
-async function processCommand({ source = "unknown", text, command, device, action }) {
+async function processCommand({
+   source = "unknown",
+  text,
+  command,
+  device,
+  action,
+  onAssistantChunk,
+}) {
   let normalized = (command || text || "").trim().toUpperCase();
 
   // --- Natural language → command resolution (lightweight, backend-owned) ---
   if (!command && text) {
-    const t = text.toLowerCase();
-    if (t.includes("start patrol") || t.includes("begin patrol")) normalized = "START_PATROL";
-    else if (t.includes("stop patrol")) normalized = "STOP_PATROL";
-    else if (t.includes("return")) normalized = "RETURN";
-    else if (t.includes("forward") || t.includes("move forward")) normalized = "FORWARD";
-    else if (t.includes("reverse") || t.includes("back")) normalized = "REVERSE";
-    else if (t.includes("left")) normalized = "LEFT";
-    else if (t.includes("right")) normalized = "RIGHT";
-    else if (t.includes("stop")) normalized = "STOP";
-    else if (t.includes("bed light") && t.includes("on")) normalized = "BEDLIGHT_ON";
-    else if (t.includes("bed light") && t.includes("off")) normalized = "BEDLIGHT_OFF";
-    else if (t.includes("fan") && t.includes("on")) normalized = "FAN_ON";
-    else if (t.includes("fan") && t.includes("off")) normalized = "FAN_OFF";
-    else if (t.includes("system status") || t.includes("status of the system")) normalized = "SYSTEM_STATUS";
-    else if (t.includes("rover status")) normalized = "ROVER_STATUS";
-  }
+    const t = text.toLowerCase().trim().replace(/\s+/g, " ");
 
+    // ============================================================
+    // SENTINEL
+    // ============================================================
+
+    if (t.includes("start patrol") || t.includes("begin patrol")) {
+      normalized = "START_PATROL";
+    } else if (t.includes("stop patrol")) {
+      normalized = "STOP_PATROL";
+    } else if (
+      t === "return" ||
+      t.includes("return home") ||
+      t.includes("go home") ||
+      t.includes("go back home")
+    ) {
+      normalized = "RETURN";
+    } else if (
+      t === "forward" ||
+      t.includes("move forward") ||
+      t.includes("go forward")
+    ) {
+      normalized = "FORWARD";
+    } else if (
+      t === "reverse" ||
+      t.includes("reverse") ||
+      t.includes("move backward") ||
+      t.includes("move back") ||
+      t.includes("go backward")
+    ) {
+      normalized = "REVERSE";
+    } else if (t === "left" || t.includes("turn left")) {
+      normalized = "LEFT";
+    } else if (t === "right" || t.includes("turn right")) {
+      normalized = "RIGHT";
+    } else if (t === "stop" || t.includes("stop rover")) {
+      normalized = "STOP";
+    }
+
+    // ============================================================
+    // IOT - BED LIGHT
+    // ============================================================
+    else if (
+      (t.includes("bedlight") || t.includes("bed light")) &&
+      (t.includes("turn on") ||
+        t.includes("switch on") ||
+        t.includes("enable") ||
+        t.endsWith(" on") ||
+        t === "bedlight on" ||
+        t === "bed light on")
+    ) {
+      normalized = "BEDLIGHT_ON";
+    } else if (
+      (t.includes("bedlight") || t.includes("bed light")) &&
+      (t.includes("turn off") ||
+        t.includes("switch off") ||
+        t.includes("disable") ||
+        t.endsWith(" off") ||
+        t === "bedlight off" ||
+        t === "bed light off")
+    ) {
+      normalized = "BEDLIGHT_OFF";
+    }
+
+    // ============================================================
+    // IOT - FAN
+    // ============================================================
+    else if (
+      t.includes("fan") &&
+      (t.includes("turn on") ||
+        t.includes("switch on") ||
+        t.includes("enable") ||
+        t.endsWith(" on"))
+    ) {
+      normalized = "FAN_ON";
+    } else if (
+      t.includes("fan") &&
+      (t.includes("turn off") ||
+        t.includes("switch off") ||
+        t.includes("disable") ||
+        t.endsWith(" off"))
+    ) {
+      normalized = "FAN_OFF";
+    }
+
+    // ============================================================
+    // IOT - RELAY 1
+    // ============================================================
+    else if (
+      (t.includes("relay1") || t.includes("relay 1")) &&
+      (t.includes("turn on") ||
+        t.includes("switch on") ||
+        t.includes("enable") ||
+        t.endsWith(" on"))
+    ) {
+      normalized = "RELAY1_ON";
+    } else if (
+      (t.includes("relay1") || t.includes("relay 1")) &&
+      (t.includes("turn off") ||
+        t.includes("switch off") ||
+        t.includes("disable") ||
+        t.endsWith(" off"))
+    ) {
+      normalized = "RELAY1_OFF";
+    }
+
+    // ============================================================
+    // STATUS
+    // ============================================================
+    else if (
+      t.includes("system status") ||
+      t.includes("status of the system")
+    ) {
+      normalized = "SYSTEM_STATUS";
+    } else if (t.includes("rover status")) {
+      normalized = "ROVER_STATUS";
+    }
+  }
   // --- Route ---
   let mode = "ASSISTANT";
   if (COMMAND_TABLE[normalized]) mode = COMMAND_TABLE[normalized].mode;
-  else if (normalized === "BEDLIGHT_ON" || normalized === "BEDLIGHT_OFF" ||
-           normalized === "FAN_ON" || normalized === "FAN_OFF" ||
-           normalized === "RELAY1_ON" || normalized === "RELAY1_OFF") {
+  else if (
+    normalized === "BEDLIGHT_ON" ||
+    normalized === "BEDLIGHT_OFF" ||
+    normalized === "FAN_ON" ||
+    normalized === "FAN_OFF" ||
+    normalized === "RELAY1_ON" ||
+    normalized === "RELAY1_OFF"
+  ) {
     mode = "IOT";
   }
   // Direct structured access (dashboard buttons)
@@ -184,65 +409,226 @@ async function processCommand({ source = "unknown", text, command, device, actio
   if (mode !== "ASSISTANT") {
     const status = await executeHardware({ command: normalized, mode });
     if (status === "failed") {
-      const reason = hardwareAvailable() ? "Command rejected" : "ESP32 is currently offline";
-      const entry = pushActivity({ source, command: normalized, mode, status: "failed", reason });
-      return { success: false, mode, command: normalized, reason, activity: entry };
+      const reason = hardwareAvailable()
+        ? "Command rejected"
+        : "ESP32 is currently offline";
+      const entry = pushActivity({
+        source,
+        command: normalized,
+        mode,
+        status: "failed",
+        reason,
+      });
+      return {
+        success: false,
+        mode,
+        command: normalized,
+        reason,
+        activity: entry,
+      };
     }
 
     // Apply state effects
     if (normalized === "START_PATROL") systemState.rover = "patrol";
-    else if (normalized === "STOP_PATROL" || normalized === "STOP" || normalized === "STOP_ALL") systemState.rover = "standby";
-    if (normalized === "FORWARD" || normalized === "REVERSE" || normalized === "LEFT" || normalized === "RIGHT") systemState.rover = "moving";
+    else if (
+      normalized === "STOP_PATROL" ||
+      normalized === "STOP" ||
+      normalized === "STOP_ALL"
+    )
+      systemState.rover = "standby";
+    if (
+      normalized === "FORWARD" ||
+      normalized === "REVERSE" ||
+      normalized === "LEFT" ||
+      normalized === "RIGHT"
+    )
+      systemState.rover = "moving";
     if (mode === "IOT") {
-      const dv = devices.find((d) => d.id === device || IOT_ACTIONS[d.id] && IOT_ACTIONS[d.id][action] === normalized);
+      const dv = devices.find(
+        (d) =>
+          d.id === device ||
+          (IOT_ACTIONS[d.id] && IOT_ACTIONS[d.id][action] === normalized),
+      );
       if (dv) dv.state = normalized.endsWith("_ON");
     }
 
-    const entry = pushActivity({ source, command: normalized, mode, status: "success" });
-    return { success: true, mode, command: normalized, message: COMMAND_TABLE[normalized]?.label || normalized, activity: entry };
+    const entry = pushActivity({
+      source,
+      command: normalized,
+      mode,
+      status: "success",
+    });
+    return {
+      success: true,
+      mode,
+      command: normalized,
+      message: COMMAND_TABLE[normalized]?.label || normalized,
+      activity: entry,
+    };
   }
 
   // --- ASSISTANT: route to Ollama (or simulated reply in demo mode) ---
-  const reply = await runAssistant(text || normalized);
-  const entry = pushActivity({ source, command: "ASSISTANT", mode: "ASSISTANT", status: "success" });
-  return { success: true, mode: "ASSISTANT", command: "ASSISTANT", message: reply.text, activity: entry };
+  const reply = await runAssistant(
+  text || normalized,
+  onAssistantChunk
+);
+  const entry = pushActivity({
+    source,
+    command: "ASSISTANT",
+    mode: "ASSISTANT",
+    status: "success",
+  });
+  return {
+    success: true,
+    mode: "ASSISTANT",
+    command: "ASSISTANT",
+    message: reply.text,
+    activity: entry,
+  };
 }
 
 // Build a focused prompt so Ollama stays on-topic and concise for the MechX4
 // Sentinel system instead of drifting into generic web-style answers.
 function buildAssistantPrompt(user, context) {
   return [
-    "You are the AI co-pilot of the MechX4 / AI Sentinel command center: an integrated robotics and IoT security system with a rover and smart-home devices.",
-    "Rules:",
-    "- Answer ONLY about this MechX4 system and its declared capabilities (rover patrol/movement, cameras, IoT lights/fans/sensors, system status).",
-    "- If asked about anything outside the system, politely note you only cover the MechX4 system.",
-    "- NEVER invent live data. Use ONLY the provided context. Do not reference real-world sites, outages, or dates (e.g. Google, dates).",
-    "- Be brief and conversational. Use short plain sentences. Keep it under ~90 words. No headers, no bullet lists, no markdown.",
+    "You are AI Sentinel, an intelligent AI companion and robotics assistant for the MechX4 system.",
+
+    "You have two roles:",
+
+    "1. AI Companion:",
+    "- Answer general questions naturally.",
+    "- Have normal conversations.",
+    "- Explain technical and non-technical topics.",
+    "- Tell jokes and provide general helpful information.",
+
+    "2. AI Sentinel Assistant:",
+    "- Help with the rover, sensors, cameras, IoT devices, and system status.",
+    "- Use the provided live system context when discussing AI Sentinel.",
+
+    "Hardware safety:",
+    "- NEVER directly control motors, relays, lights, fans, or other hardware.",
+    "- Hardware commands are handled only by the validated command router.",
+    "- Never invent hardware state or telemetry.",
+
+    "Response style:",
+    "- Be natural and conversational.",
+    "- Be concise unless the user asks for detail.",
+    "- Do not mention internal routing unless relevant.",
+    "- Do not pretend to have capabilities or data you do not have.",
+
     "",
-    "Current live status you may reference: " + (context || "none"),
+    "Current AI Sentinel status:",
+    context || "No live status available.",
+
     "",
-    "Operator request: " + (user || "").trim(),
+    "User message:",
+    (user || "").trim(),
+
   ].join("\n");
 }
 
 // Try real Ollama first (it is a local resource independent of the hardware
 // demo flag). Falls back to a clearly-marked simulated reply only when Ollama
 // is unreachable, so the UI never presents a fake model response as real.
-async function tryOllama(prompt, context) {
+async function tryOllama(prompt, context, onChunk) {
   try {
     const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 60000);
-    const res = await fetch(`${CONFIG.ollama.endpoint}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: CONFIG.ollama.model, prompt: buildAssistantPrompt(prompt, context), stream: false }),
-      signal: controller.signal,
-    });
-    clearTimeout(t);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return (data.response && data.response.trim()) ? data.response.trim() : null;
-  } catch (e) {
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 60000);
+
+    const res = await fetch(
+      `${CONFIG.ollama.endpoint}/api/generate`,
+      {
+        method: "POST",
+
+        headers: {
+          "Content-Type": "application/json",
+        },
+
+        body: JSON.stringify({
+          model: CONFIG.ollama.model,
+          prompt: buildAssistantPrompt(
+            prompt,
+            context
+          ),
+          stream: true,
+        }),
+
+        signal: controller.signal,
+      }
+    );
+
+    clearTimeout(timeout);
+
+    if (!res.ok || !res.body) {
+      return null;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+
+    let buffer = "";
+    let fullResponse = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+
+      if (done) break;
+
+      buffer += decoder.decode(
+        value,
+        { stream: true }
+      );
+
+      const lines = buffer.split("\n");
+
+      // Keep incomplete line for next chunk
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+
+        if (!trimmed) continue;
+
+        try {
+          const data = JSON.parse(trimmed);
+
+          if (data.response) {
+            fullResponse += data.response;
+
+            if (onChunk) {
+              await onChunk(
+                fullResponse
+              );
+            }
+          }
+
+          if (data.done) {
+            break;
+          }
+
+        } catch (error) {
+          console.warn(
+            "[Ollama] Invalid stream chunk:",
+            trimmed
+          );
+        }
+      }
+    }
+
+    return fullResponse.trim()
+      ? fullResponse.trim()
+      : null;
+
+  } catch (error) {
+
+    console.error(
+      "[Ollama] Streaming error:",
+      error.message
+    );
+
     return null;
   }
 }
@@ -250,7 +636,11 @@ async function tryOllama(prompt, context) {
 // Snapshot of current system state so the assistant never fabricates telemetry.
 function systemContext() {
   const esp = CONFIG.esp32.enabled ? "connected" : "offline";
-  const onDevices = devices.filter((d) => d.online).map((d) => d.name).join(", ") || "none online";
+  const onDevices =
+    devices
+      .filter((d) => d.online)
+      .map((d) => d.name)
+      .join(", ") || "none online";
   return [
     `Backend: online. ESP32 hardware: ${esp}.`,
     `Ollama: ${checkOllamaCached() ? "ready" : "offline"}.`,
@@ -262,30 +652,44 @@ function checkOllamaCached() {
   return ollamaReachable === true;
 }
 
-async function runAssistant(prompt) {
+async function runAssistant(prompt,
+  onChunk) {
   // Determine whether Ollama is currently reachable so we know whether to
   // surface a real response or a clearly-marked simulated fallback.
   const ollamaUp = await checkOllama();
 
   if (ollamaUp) {
-    const reply = await tryOllama(prompt, systemContext());
+    const reply = await tryOllama(prompt, systemContext(), onChunk);
     if (reply) return { text: reply, live: true };
   }
 
   // Simulated fallback (clearly marked) when Ollama is not reachable.
   const t = (prompt || "").toLowerCase();
   let text;
-  if (!ollamaUp) text = "Ollama is not reachable. Start Ollama and pull a model, then try again.";
-  else if (t.includes("status")) text = "Backend online. ESP32 offline. Rover standby.";
+  if (!ollamaUp)
+    text =
+      "Ollama is not reachable. Start Ollama and pull a model, then try again.";
+  else if (t.includes("status"))
+    text = "Backend online. ESP32 offline. Rover standby.";
   else if (t.includes("rover")) text = "Rover is in standby mode.";
-  else if (t.includes("patrol")) text = "Patrol command accepted and routed to SENTINEL.";
-  else if (t.includes("bed light") || t.includes("fan")) text = "That request was routed as an IOT command to ESP32.";
-  else text = "Received your request (simulated reply — Ollama returned no usable response).";
+  else if (t.includes("patrol"))
+    text = "Patrol command accepted and routed to SENTINEL.";
+  else if (t.includes("bed light") || t.includes("fan"))
+    text = "That request was routed as an IOT command to ESP32.";
+  else
+    text =
+      "Received your request (simulated reply — Ollama returned no usable response).";
   return { text, live: false };
 }
 
 function fail(source, command, mode, sub, reason) {
-  const entry = pushActivity({ source, command, mode: sub, status: "failed", reason });
+  const entry = pushActivity({
+    source,
+    command,
+    mode: sub,
+    status: "failed",
+    reason,
+  });
   return { success: false, mode, command, reason, activity: entry };
 }
 
@@ -293,12 +697,15 @@ function fail(source, command, mode, sub, reason) {
 // Routes
 // ---------------------------------------------------------------------------
 app.get("/api/health", async (req, res) => {
-  const ollamaUp = await checkOllama();
+  const [ollamaUp, esp32Up] = await Promise.all([checkOllama(), checkESP32()]);
+
   res.json({
     success: true,
     backend: "online",
     uptime: Math.round(process.uptime()),
-    esp32: CONFIG.esp32.enabled ? "connected" : "offline",
+    esp32: esp32Up ? "connected" : "offline",
+    esp32Host: CONFIG.esp32.host,
+    esp32Port: CONFIG.esp32.port,
     ollama: ollamaUp ? "ready" : "offline",
     ollamaModel: ollamaUp ? CONFIG.ollama.model : null,
     demoMode: CONFIG.demoMode,
@@ -306,7 +713,12 @@ app.get("/api/health", async (req, res) => {
 });
 
 app.get("/api/status", (req, res) => {
-  res.json({ success: true, ...systemState, devicesOnline: devices.filter((d) => d.online).length, devicesTotal: devices.length });
+  res.json({
+    success: true,
+    ...systemState,
+    devicesOnline: devices.filter((d) => d.online).length,
+    devicesTotal: devices.length,
+  });
 });
 
 app.get("/api/rover", (req, res) => {
@@ -319,7 +731,11 @@ app.get("/api/rover", (req, res) => {
     distance: null,
     temperature: CONFIG.esp32.enabled ? 42 : null,
     latency: CONFIG.esp32.enabled ? 24 : null,
-    patrol: { active: systemState.rover === "patrol", started: null, state: "Scanning" },
+    patrol: {
+      active: systemState.rover === "patrol",
+      started: null,
+      state: "Scanning",
+    },
   });
 });
 
@@ -339,12 +755,19 @@ app.post("/api/assistant", async (req, res) => {
 });
 
 app.post("/api/rover/command", async (req, res) => {
-  const result = await processCommand({ source: "dashboard", command: req.body && req.body.command });
+  const result = await processCommand({
+    source: "dashboard",
+    command: req.body && req.body.command,
+  });
   res.json(result);
 });
 
 app.post("/api/iot/command", async (req, res) => {
-  const result = await processCommand({ source: "dashboard", device: req.body && req.body.device, action: req.body && req.body.action });
+  const result = await processCommand({
+    source: "dashboard",
+    device: req.body && req.body.device,
+    action: req.body && req.body.action,
+  });
   res.json(result);
 });
 
@@ -355,7 +778,10 @@ app.post("/api/iot/command", async (req, res) => {
 // keeping the backend as the single orchestrator and avoiding any CORS issue.
 // ---------------------------------------------------------------------------
 function camBase(host, port) {
-  const h = String(host || "").trim().replace(/^https?:\/\//i, "").split("/")[0];
+  const h = String(host || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .split("/")[0];
   if (!h) return null;
   const p = parseInt(port, 10) || CONFIG.esp32.port || 80;
   return { host: h, port: p, url: "http://" + h + ":" + p };
@@ -364,19 +790,25 @@ function camBase(host, port) {
 // Proxy the MJPEG video stream: /stream
 app.get("/api/camera/stream", (req, res) => {
   const cam = camBase(req.query.host, req.query.port);
-  if (!cam) return res.status(400).json({ success: false, reason: "No camera host configured" });
+  if (!cam)
+    return res
+      .status(400)
+      .json({ success: false, reason: "No camera host configured" });
   const mod = cam.url.startsWith("https") ? https : http;
   const upReq = mod.get(cam.url + "/stream", (up) => {
     res.writeHead(up.statusCode || 200, {
-      "Content-Type": up.headers["content-type"] || "multipart/x-mixed-replace; boundary=frame",
+      "Content-Type":
+        up.headers["content-type"] ||
+        "multipart/x-mixed-replace; boundary=frame",
       "Cache-Control": "no-cache, no-store, must-revalidate",
-      "Pragma": "no-cache",
+      Pragma: "no-cache",
     });
     up.pipe(res);
   });
   upReq.setTimeout(8000, () => upReq.destroy(new Error("timeout")));
   upReq.on("error", () => {
-    if (!res.headersSent) res.status(502).json({ success: false, reason: "Camera unreachable" });
+    if (!res.headersSent)
+      res.status(502).json({ success: false, reason: "Camera unreachable" });
     else upReq.destroy();
   });
   res.on("close", () => upReq.destroy());
@@ -385,20 +817,32 @@ app.get("/api/camera/stream", (req, res) => {
 // Proxy a single JPEG snapshot: /capture (Ai-Thinker) or / (root)
 app.get("/api/camera/snapshot", (req, res) => {
   const cam = camBase(req.query.host, req.query.port);
-  if (!cam) return res.status(400).json({ success: false, reason: "No camera host configured" });
+  if (!cam)
+    return res
+      .status(400)
+      .json({ success: false, reason: "No camera host configured" });
   const mod = cam.url.startsWith("https") ? https : http;
   const paths = ["/capture", "/"];
   const tryPath = (i) => {
-    if (i >= paths.length) return res.status(502).json({ success: false, reason: "Camera snapshot unavailable" });
+    if (i >= paths.length)
+      return res
+        .status(502)
+        .json({ success: false, reason: "Camera snapshot unavailable" });
     const req2 = mod.get(cam.url + paths[i], (up) => {
-      if (up.statusCode !== 200) { up.resume(); return tryPath(i + 1); }
+      if (up.statusCode !== 200) {
+        up.resume();
+        return tryPath(i + 1);
+      }
       res.status(200);
       res.set("Content-Type", up.headers["content-type"] || "image/jpeg");
       res.set("Cache-Control", "no-store");
       up.pipe(res);
     });
     req2.setTimeout(6000, () => req2.destroy(new Error("timeout")));
-    req2.on("error", () => { if (!res.headersSent) tryPath(i + 1); else req2.destroy(); });
+    req2.on("error", () => {
+      if (!res.headersSent) tryPath(i + 1);
+      else req2.destroy();
+    });
   };
   tryPath(0);
 });

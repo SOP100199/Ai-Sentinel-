@@ -25,7 +25,6 @@
     el.innerHTML =
       '<div class="page-head"><div><h1>Sentinel AI</h1><div class="sub">Local Assistant · Ollama</div></div>' +
       '<div class="spacer"><span id="assistantRoute" class="route-chip">ROUTED AS —</span></div></div>' +
-
       '<div class="chat" id="chat">' +
       '<div class="chat-log" id="chatLog"></div>' +
       '<div class="chat-input">' +
@@ -34,10 +33,16 @@
       '<button class="btn primary" id="sendBtn">➤</button>' +
       "</div>" +
       "</div>" +
-
       '<div class="panel" style="margin-top:16px"><div class="panel-head"><span class="panel-title">Suggested Commands</span></div>' +
       '<div class="quick-actions" id="suggestions">' +
-      EXAMPLES.map((s) => '<button class="qa-btn" data-suggest="' + UI.safe(s) + '"><span class="qa-icon">✉</span><span class="qa-label">' + UI.safe(s) + "</span></button>").join("") +
+      EXAMPLES.map(
+        (s) =>
+          '<button class="qa-btn" data-suggest="' +
+          UI.safe(s) +
+          '"><span class="qa-icon">✉</span><span class="qa-label">' +
+          UI.safe(s) +
+          "</span></button>",
+      ).join("") +
       "</div>" +
       '<div style="margin-top:12px;display:flex;gap:10px">' +
       '<button class="btn ghost sm" id="clearChat">Clear conversation</button>' +
@@ -105,42 +110,76 @@
 
   function sendMessage(text) {
     const s = window.AppState;
-    s.assistant.messages.push({ role: "user", text });
+
+    s.assistant.messages.push({
+      role: "user",
+      text,
+    });
+
     renderMessages();
-    // typing indicator
+
     const log = document.getElementById("chatLog");
-    const typing = document.createElement("div");
-    typing.className = "msg ai typing";
-    typing.innerHTML = "<span></span><span></span><span></span>";
-    log.appendChild(typing);
+
+    // Show routing status, NOT AI thinking.
+    const status = document.createElement("div");
+    status.className = "msg ai typing";
+    status.textContent = "Routing…";
+
+    log.appendChild(status);
     log.scrollTop = log.scrollHeight;
-    // disable route chip while waiting
+
     const chip = document.getElementById("assistantRoute");
-    if (chip) chip.textContent = "ROUTING…";
+
+    if (chip) {
+      chip.textContent = "ROUTING…";
+    }
 
     api
       .sendAssistantMessage(text)
+
       .then((res) => {
-        typing.remove();
+        status.remove();
+
         const route = res.mode || "ASSISTANT";
         const reply = res.message || "No response.";
-        s.assistant.messages.push({ role: "ai", text: reply, route });
+
+        s.assistant.messages.push({
+          role: "ai",
+          text: reply,
+          route,
+        });
+
         renderMessages();
-        if (chip) chip.textContent = "ROUTED AS " + route;
+
+        if (chip) {
+          chip.textContent = "ROUTED AS " + route;
+        }
+
         if (res.activity) {
           s.activity.unshift(res.activity);
           EventBus.emit("activity:update", res.activity);
         }
+
         if (res.success) {
           EventBus.emit("system:update", s);
         }
       })
+
       .catch((e) => {
-        typing.remove();
-        s.assistant.messages.push({ role: "ai", text: "Sorry, an error occurred: " + (e.message || "network problem") });
+        status.remove();
+
+        s.assistant.messages.push({
+          role: "ai",
+          text: "Sorry, an error occurred: " + (e.message || "network problem"),
+        });
+
         renderMessages();
-        if (chip) chip.textContent = "ROUTED AS —";
-        toast.error("Assistant request failed");
+
+        if (chip) {
+          chip.textContent = "ROUTED AS —";
+        }
+
+        toast.error("Command request failed");
       });
   }
 

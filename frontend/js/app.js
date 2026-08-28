@@ -13,18 +13,24 @@
     const proceed = await new Promise((resolve) => {
       UI.openModal(
         '<div class="modal-head"><h2>⚠ Emergency Stop</h2><button class="modal-close" data-close>✕</button></div>' +
-          '<p>Send STOP ALL to the rover and all IoT devices? This halts all active operations.</p>' +
+          "<p>Send STOP ALL to the rover and all IoT devices? This halts all active operations.</p>" +
           '<div class="modal-foot">' +
           '<button class="btn ghost" data-close>Cancel</button>' +
           '<button class="danger-btn" id="confirmStop">STOP ALL</button>' +
-          "</div>"
+          "</div>",
       );
       document.getElementById("confirmStop").addEventListener("click", () => {
         UI.closeModal();
         resolve(true);
       });
-      document.querySelector('#modalBackdrop [data-close]') && document.querySelector('#modalBox [data-close]').addEventListener("click", () => resolve(false));
-      document.querySelector('#modalBox .btn.ghost') && document.querySelector('#modalBox .btn.ghost').addEventListener("click", () => resolve(false));
+      document.querySelector("#modalBackdrop [data-close]") &&
+        document
+          .querySelector("#modalBox [data-close]")
+          .addEventListener("click", () => resolve(false));
+      document.querySelector("#modalBox .btn.ghost") &&
+        document
+          .querySelector("#modalBox .btn.ghost")
+          .addEventListener("click", () => resolve(false));
     });
 
     if (!proceed) return;
@@ -34,13 +40,15 @@
       button.innerHTML = '<span class="spinner"></span> STOPPING…';
       button.style.background = "var(--danger)";
       try {
-        await api.sendCommand({ source: "dashboard", command: "STOP_ALL" }).then((res) => {
-          UI.handleCommandResult(res);
-          EventBus.emit("system:update", state);
-          state.mode = "SENTINEL";
-          state.rover.status = "standby";
-          updateTopBar();
-        });
+        await api
+          .sendCommand({ source: "dashboard", command: "STOP_ALL" })
+          .then((res) => {
+            UI.handleCommandResult(res);
+            EventBus.emit("system:update", state);
+            state.mode = "SENTINEL";
+            state.rover.status = "standby";
+            updateTopBar();
+          });
       } finally {
         button.disabled = false;
         button.innerHTML = orig;
@@ -56,8 +64,17 @@
     const now = new Date();
     const t = document.getElementById("clockTime");
     const d = document.getElementById("clockDate");
-    if (t) t.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    if (d) d.textContent = now.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (t)
+      t.textContent = now.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    if (d)
+      d.textContent = now.toLocaleDateString([], {
+        month: "short",
+        day: "numeric",
+      });
   }
 
   // ------------------------------------------------------------------
@@ -65,8 +82,14 @@
   // ------------------------------------------------------------------
   function updateTopBar() {
     const conn = state.connection;
-    setChip("barEsp32", conn.esp32, conn.esp32 ? "Connected" : "Offline", ["dot-online", "dot-danger"]);
-    setChip("barOllama", conn.ollama, conn.ollama ? "Ready" : "Not Ready", ["dot-online", "dot-danger"]);
+    setChip("barEsp32", conn.esp32, conn.esp32 ? "Connected" : "Offline", [
+      "dot-online",
+      "dot-danger",
+    ]);
+    setChip("barOllama", conn.ollama, conn.ollama ? "Ready" : "Not Ready", [
+      "dot-online",
+      "dot-danger",
+    ]);
     updateSystemChip();
     const modeLabel = document.getElementById("modeLabel");
     if (modeLabel) modeLabel.textContent = state.mode;
@@ -84,14 +107,26 @@
   function updateSystemChip() {
     const chip = document.getElementById("barSystem");
     if (!chip) return;
-    const allOnline = state.connection.backend && state.connection.esp32 && state.connection.ollama;
+    const allOnline =
+      state.connection.backend &&
+      state.connection.esp32 &&
+      state.connection.ollama;
     const dot = chip.querySelector(".dot");
     const b = chip.querySelector("b");
     let label = "ONLINE";
-    if (state.demoMode) { label = "DEMO"; dot.className = "dot dot-warn"; }
-    else if (allOnline) { label = "ONLINE"; dot.className = "dot dot-online"; }
-    else if (state.connection.backend) { label = "DEGRADED"; dot.className = "dot dot-warn"; }
-    else { label = "OFFLINE"; dot.className = "dot dot-danger"; }
+    if (state.demoMode) {
+      label = "DEMO";
+      dot.className = "dot dot-warn";
+    } else if (allOnline) {
+      label = "ONLINE";
+      dot.className = "dot dot-online";
+    } else if (state.connection.backend) {
+      label = "DEGRADED";
+      dot.className = "dot dot-warn";
+    } else {
+      label = "OFFLINE";
+      dot.className = "dot dot-danger";
+    }
     if (b) b.textContent = label;
     document.getElementById("systemStateText").textContent = label;
   }
@@ -129,10 +164,37 @@
   // ------------------------------------------------------------------
   function seedDevices() {
     state.devices = [
-      { id: "bedlight", name: "Bed Light", type: "light", pin: 5, state: false, online: false },
-      { id: "fan", name: "Room Fan", type: "fan", pin: 4, state: false, online: false },
-      { id: "relay1", name: "Relay 1", type: "relay", pin: 15, state: false, online: false },
-      { id: "camera", name: "Camera", type: "camera", state: false, online: false },
+      {
+        id: "bedlight",
+        name: "Bed Light",
+        type: "light",
+        pin: 5,
+        state: false,
+        online: false,
+      },
+      {
+        id: "fan",
+        name: "Room Fan",
+        type: "fan",
+        pin: 4,
+        state: false,
+        online: false,
+      },
+      {
+        id: "relay1",
+        name: "Relay 1",
+        type: "relay",
+        pin: 15,
+        state: false,
+        online: false,
+      },
+      {
+        id: "camera",
+        name: "Camera",
+        type: "camera",
+        state: false,
+        online: false,
+      },
     ];
     if (!state.demoMode) {
       // When live, devices online flag comes from backend getDevices().
@@ -160,10 +222,21 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === " " && !e.repeat) {
         const tag = (e.target.tagName || "").toLowerCase();
-        const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable;
-        if (!typing && document.getElementById("page-sentinel").classList.contains("active")) {
+        const typing =
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          e.target.isContentEditable;
+        if (
+          !typing &&
+          document.getElementById("page-sentinel").classList.contains("active")
+        ) {
           e.preventDefault();
-          UI.runCommand("STOP", { button: document.querySelector("#page-sentinel [data-command=STOP]") });
+          UI.runCommand("STOP", {
+            button: document.querySelector(
+              "#page-sentinel [data-command=STOP]",
+            ),
+          });
         }
       }
     });
@@ -189,7 +262,9 @@
     setInterval(updateClock, 1000);
 
     // Global stop button in sidebar
-    document.getElementById("globalStop").addEventListener("click", (e) => doEmergencyStop(e.currentTarget));
+    document
+      .getElementById("globalStop")
+      .addEventListener("click", (e) => doEmergencyStop(e.currentTarget));
 
     window.__reconnect = function () {
       poll();
@@ -198,10 +273,23 @@
 
     // First render
     Router.activate(Router.currentPage());
-
     // Initial connectivity + data
     poll();
     loadDevices();
+
+    // Automatically refresh connection status
+    setInterval(() => {
+      if (!document.hidden) {
+        poll();
+      }
+    }, 1500);
+
+    // Refresh device states
+    setInterval(() => {
+      if (!document.hidden) {
+        loadDevices();
+      }
+    }, 1500);
 
     initKeyboard();
 
@@ -218,12 +306,14 @@
             if (rover.signal != null) state.rover.signal = rover.signal;
             if (rover.speed != null) state.rover.speed = rover.speed;
             if (rover.distance != null) state.rover.distance = rover.distance;
-            if (rover.temperature != null) state.rover.temperature = rover.temperature;
+            if (rover.temperature != null)
+              state.rover.temperature = rover.temperature;
             if (rover.latency != null) state.rover.latency = rover.latency;
             if (rover.patrol) {
               state.rover.patrol.active = rover.patrol.active;
               state.rover.patrol.state = rover.patrol.state;
-              if (rover.patrol.started) state.rover.patrol.started = rover.patrol.started;
+              if (rover.patrol.started)
+                state.rover.patrol.started = rover.patrol.started;
             }
             state.rover.status = rover.status;
             EventBus.emit("rover:update", state.rover);

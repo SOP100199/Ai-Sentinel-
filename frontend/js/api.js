@@ -253,16 +253,41 @@
       return { success: true, live: false, ...(await mock.sendCommand(body)) };
     },
 
-    async sendAssistantMessage(message) {
-      // Natural-language route — backend decides SENTINEL / IOT / ASSISTANT.
-      if (usingLive()) {
-        try {
-          const d = await request("/api/assistant", { timeout: 90000, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source: "dashboard", text: message }) });
-          return { success: true, live: true, ...d };
-        } catch (e) { lastAttempt = "demo"; }
-      }
-      return { success: true, live: false, ...(await mock.sendAssistant(message)) };
-    },
+   async sendAssistantMessage(message) {
+  // Natural-language input uses the SAME canonical command router.
+  // The backend decides SENTINEL / IOT / ASSISTANT.
+  if (usingLive()) {
+    try {
+      const d = await request("/api/command", {
+        timeout: 30000,
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          source: "dashboard",
+          text: message
+        })
+      });
+
+      return {
+        success: true,
+        live: true,
+        ...d
+      };
+
+    } catch (e) {
+      lastAttempt = "demo";
+    }
+  }
+
+  // Demo fallback
+  return {
+    success: true,
+    live: false,
+    ...(await mock.sendAssistant(message))
+  };
+},
 
     isDemo() {
       return !usingLive();
