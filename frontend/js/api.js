@@ -72,7 +72,11 @@
           distance: null,
           temperature: null,
           latency: null,
-          patrol: { active: state.rover.patrol.active, started: null, state: state.rover.patrol.state },
+          patrol: {
+            active: state.rover.patrol.active,
+            started: null,
+            state: state.rover.patrol.state,
+          },
         };
       },
       async getDevices() {
@@ -94,7 +98,10 @@
           const dv = state.devices.find((d) => d.id === dev);
           command = dv ? String(dev).toUpperCase() + "_" + act : undefined;
         }
-        const spec = window.COMMANDS[command] || { mode: "ASSISTANT", label: command };
+        const spec = window.COMMANDS[command] || {
+          mode: "ASSISTANT",
+          label: command,
+        };
         // Reflect device state in demo mode (live backend does this on the server).
         let stateChanged = false;
         let offlineReason = null;
@@ -102,18 +109,32 @@
           const dv = state.devices.find((d) => d.id === dev);
           // Honesty: an offline device cannot accept commands in demo either.
           if (dv) {
-            if (dv.online) { dv.state = act === "ON"; stateChanged = true; }
-            else offlineReason = "Device offline";
+            if (dv.online) {
+              dv.state = act === "ON";
+              stateChanged = true;
+            } else offlineReason = "Device offline";
           } else {
             offlineReason = "Unknown device";
           }
         }
         if (offlineReason) {
-          const entry = activityFor({ source: payload.source || "dashboard", command, mode: spec.mode, status: "failed", reason: offlineReason });
+          const entry = activityFor({
+            source: payload.source || "dashboard",
+            command,
+            mode: spec.mode,
+            status: "failed",
+            reason: offlineReason,
+          });
           state.activity.unshift(entry);
           if (state.activity.length > 100) state.activity.length = 100;
           EventBus.emit("activity:update", entry);
-          return { success: false, mode: spec.mode, command, reason: offlineReason, activity: entry };
+          return {
+            success: false,
+            mode: spec.mode,
+            command,
+            reason: offlineReason,
+            activity: entry,
+          };
         }
         // Simulate success for every known command.
         const entry = activityFor({
@@ -125,19 +146,41 @@
         state.activity.unshift(entry);
         if (state.activity.length > 100) state.activity.length = 100;
         EventBus.emit("activity:update", entry);
-        return { success: true, mode: spec.mode, command, message: spec.label, activity: entry };
+        return {
+          success: true,
+          mode: spec.mode,
+          command,
+          message: spec.label,
+          activity: entry,
+        };
       },
       async sendAssistant(message) {
         await delay(700);
         const t = message.toLowerCase();
         let reply =
           "I received your request. (Demo mode) — connect Ollama / the live backend to get real, routed responses.";
-        if (t.includes("status")) reply = "Backend online. ESP32 offline. Rover standby. IoT devices configured but offline. Running in demo mode.";
-        else if (t.includes("rover")) reply = "Rover is in standby. No live telemetry is available until ESP32 is connected.";
-        else if (t.includes("patrol")) reply = "Patrol command would be routed to the SENTINEL mode.";
-        const entry = activityFor({ source: "dashboard", command: "ASSISTANT", mode: "ASSISTANT", status: "success" });
+        if (t.includes("status"))
+          reply =
+            "Backend online. ESP32 offline. Rover standby. IoT devices configured but offline. Running in demo mode.";
+        else if (t.includes("rover"))
+          reply =
+            "Rover is in standby. No live telemetry is available until ESP32 is connected.";
+        else if (t.includes("patrol"))
+          reply = "Patrol command would be routed to the SENTINEL mode.";
+        const entry = activityFor({
+          source: "dashboard",
+          command: "ASSISTANT",
+          mode: "ASSISTANT",
+          status: "success",
+        });
         state.activity.unshift(entry);
-        return { success: true, mode: "ASSISTANT", command: "ASSISTANT", message: reply, activity: entry };
+        return {
+          success: true,
+          mode: "ASSISTANT",
+          command: "ASSISTANT",
+          message: reply,
+          activity: entry,
+        };
       },
     };
   })();
@@ -148,9 +191,15 @@
   async function request(path, options) {
     const base = getBaseUrl();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), (options && options.timeout) || 6000);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      (options && options.timeout) || 6000,
+    );
     try {
-      const res = await fetch(base + path, Object.assign({ signal: controller.signal }, options));
+      const res = await fetch(
+        base + path,
+        Object.assign({ signal: controller.signal }, options),
+      );
       clearTimeout(timeout);
       if (!res.ok) {
         throw new Error("HTTP " + res.status);
@@ -171,7 +220,8 @@
     if (s && s.trim()) return s.trim();
     const proto = window.location && window.location.protocol;
     const host = window.location && window.location.host;
-    if ((proto === "http:" || proto === "https:") && host) return proto + "//" + host;
+    if ((proto === "http:" || proto === "https:") && host)
+      return proto + "//" + host;
     return "";
   }
 
@@ -213,32 +263,48 @@
 
     async getSystemStatus() {
       if (usingLive()) {
-        try { const d = await request("/api/status"); return { success: true, live: true, ...d }; }
-        catch (e) { lastAttempt = "demo"; }
+        try {
+          const d = await request("/api/status");
+          return { success: true, live: true, ...d };
+        } catch (e) {
+          lastAttempt = "demo";
+        }
       }
       return { success: true, live: false, ...(await mock.getStatus()) };
     },
 
     async getRoverStatus() {
       if (usingLive()) {
-        try { const d = await request("/api/rover"); return { success: true, live: true, ...d }; }
-        catch (e) { lastAttempt = "demo"; }
+        try {
+          const d = await request("/api/rover");
+          return { success: true, live: true, ...d };
+        } catch (e) {
+          lastAttempt = "demo";
+        }
       }
       return { success: true, live: false, ...(await mock.getRover()) };
     },
 
     async getDevices() {
       if (usingLive()) {
-        try { const d = await request("/api/devices"); return { success: true, live: true, ...d }; }
-        catch (e) { lastAttempt = "demo"; }
+        try {
+          const d = await request("/api/devices");
+          return { success: true, live: true, ...d };
+        } catch (e) {
+          lastAttempt = "demo";
+        }
       }
       return { success: true, live: false, ...(await mock.getDevices()) };
     },
 
     async getActivity() {
       if (usingLive()) {
-        try { const d = await request("/api/activity"); return { success: true, live: true, ...d }; }
-        catch (e) { lastAttempt = "demo"; }
+        try {
+          const d = await request("/api/activity");
+          return { success: true, live: true, ...d };
+        } catch (e) {
+          lastAttempt = "demo";
+        }
       }
       return { success: true, live: false, ...(await mock.getActivity()) };
     },
@@ -247,47 +313,55 @@
       // This is the canonical path for ALL dashboard hardware commands.
       const body = Object.assign({ source: "dashboard" }, payload);
       if (usingLive()) {
-        try { const d = await request("/api/command", { timeout: 30000, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); return { success: true, live: true, ...d }; }
-        catch (e) { lastAttempt = "demo"; }
+        try {
+          const d = await request("/api/command", {
+            timeout: 30000,
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          return { success: true, live: true, ...d };
+        } catch (e) {
+          lastAttempt = "demo";
+        }
       }
       return { success: true, live: false, ...(await mock.sendCommand(body)) };
     },
 
-   async sendAssistantMessage(message) {
-  // Natural-language input uses the SAME canonical command router.
-  // The backend decides SENTINEL / IOT / ASSISTANT.
-  if (usingLive()) {
-    try {
-      const d = await request("/api/command", {
-        timeout: 30000,
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          source: "dashboard",
-          text: message
-        })
-      });
+    async sendAssistantMessage(message, history = []) {
+      if (isConfigured()) {
+        try {
+          const d = await request("/api/assistant", {
+            timeout: 30000,
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              source: "dashboard",
+              text: message,
+              history: history.slice(-8), // send last 8 messages
+            }),
+          });
+
+          lastAttempt = "live";
+          return {
+            success: true,
+            live: true,
+            ...d,
+          };
+        } catch (e) {
+          console.warn("Live assistant failed:", e.message);
+          lastAttempt = "demo";
+        }
+      }
 
       return {
         success: true,
-        live: true,
-        ...d
+        live: false,
+        ...(await mock.sendAssistant(message)),
       };
-
-    } catch (e) {
-      lastAttempt = "demo";
-    }
-  }
-
-  // Demo fallback
-  return {
-    success: true,
-    live: false,
-    ...(await mock.sendAssistant(message))
-  };
-},
+    },
 
     isDemo() {
       return !usingLive();

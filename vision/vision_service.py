@@ -6,89 +6,44 @@ from datetime import datetime, timezone
 
 import cv2
 import requests
-
 from dotenv import load_dotenv
 from flask import Flask, jsonify, Response
 from ultralytics import YOLO
 
-from face_recognition_service import (
-    load_owner_faces,
-    recognize_frame,
-)
+from face_recognition_service import load_owner_faces, recognize_frame
 
 load_dotenv()
-
 
 # =========================================================
 # CONFIG
 # =========================================================
 
-VISION_ENABLED = os.getenv(
-    "VISION_ENABLED", "1"
-) == "1"
+VISION_ENABLED = os.getenv("VISION_ENABLED", "1") == "1"
 
-CAMERA_INDEX = int(
-    os.getenv("LAPTOP_CAMERA_INDEX", "0")
+ESP32CAM_STREAM_URL = os.getenv(
+    "ESP32CAM_STREAM_URL",
 )
 
-CAMERA_WIDTH = int(
-    os.getenv("VISION_CAMERA_WIDTH", "640")
-)
+CAMERA_WIDTH = int(os.getenv("VISION_CAMERA_WIDTH", "640"))
+CAMERA_HEIGHT = int(os.getenv("VISION_CAMERA_HEIGHT", "480"))
 
-CAMERA_HEIGHT = int(
-    os.getenv("VISION_CAMERA_HEIGHT", "480")
-)
+YOLO_CONFIDENCE = float(os.getenv("VISION_CONFIDENCE", "0.45"))
+YOLO_FPS = float(os.getenv("VISION_PROCESS_FPS", "12"))
+FACE_FPS = float(os.getenv("FACE_PROCESS_FPS", "2"))
 
-YOLO_CONFIDENCE = float(
-    os.getenv("VISION_CONFIDENCE", "0.50")
-)
+PORT = int(os.getenv("VISION_PORT", "5001"))
+MODEL_NAME = os.getenv("VISION_MODEL", "yolo11n.pt")
 
-YOLO_FPS = float(
-    os.getenv("VISION_PROCESS_FPS", "8")
-)
-
-FACE_FPS = float(
-    os.getenv("FACE_PROCESS_FPS", "3")
-)
-
-PORT = int(
-    os.getenv("VISION_PORT", "5001")
-)
-
-MODEL_NAME = os.getenv(
-    "VISION_MODEL",
-    "yolo11n.pt"
-)
-
-FACE_ENABLED = os.getenv(
-    "FACE_RECOGNITION_ENABLED",
-    "1"
-) == "1"
-
-SOURCE = os.getenv(
-    "VISION_SOURCE",
-    "laptop"
-)
+FACE_ENABLED = os.getenv("FACE_RECOGNITION_ENABLED", "1") == "1"
+SOURCE = os.getenv("VISION_SOURCE", "esp32cam")
 
 NODE_VISION_EVENT_URL = os.getenv(
     "NODE_VISION_EVENT_URL",
     "http://127.0.0.1:3000/api/vision/event"
 )
 
-ALERT_COOLDOWN = int(
-    os.getenv(
-        "VISION_ALERT_COOLDOWN",
-        "30"
-    )
-)
-
-JPEG_QUALITY = int(
-    os.getenv(
-        "VISION_JPEG_QUALITY",
-        "70"
-    )
-)
-
+ALERT_COOLDOWN = int(os.getenv("VISION_ALERT_COOLDOWN", "30"))
+JPEG_QUALITY = int(os.getenv("VISION_JPEG_QUALITY", "70"))
 
 # =========================================================
 # FLASK
@@ -96,32 +51,19 @@ JPEG_QUALITY = int(
 
 app = Flask(__name__)
 
-
 # =========================================================
-# CAMERA STATE
+# STATE
 # =========================================================
 
 camera = None
-
 running = False
 
 frame_lock = threading.Lock()
-
 latest_frame = None
 
-latest_frame_time = 0.0
-
-
-# =========================================================
-# AI STATE
-# =========================================================
-
 ai_lock = threading.Lock()
-
 latest_detections = []
-
 latest_faces = []
-
 security_state = "NONE"
 
 latest_detection = {
@@ -133,206 +75,100 @@ latest_detection = {
     "source": SOURCE,
 }
 
-
-# =========================================================
-# EVENT QUEUE
-# =========================================================
-
-event_queue = queue.Queue(
-    maxsize=10
-)
-
-
+event_queue = queue.Queue(maxsize=10)
 last_event_type = None
 last_event_time = 0.0
 
-
-# =========================================================
-# YOLO
-# =========================================================
-
 model = None
 
-
 # =========================================================
-# CAMERA
+# CAMERA (ESP32-CAM)
 # =========================================================
 
 def open_camera():
-
     global camera
+    print(f"[CAMERA] Connecting to ESP32-CAM → {ESP32CAM_STREAM_URL}")
 
-    print(
-        f"[CAMERA] Opening camera "
-        f"index={CAMERA_INDEX}"
-    )
+    if camera is not None:
+        try:
+            camera.release()
+        except:
+            pass
 
-    camera = cv2.VideoCapture(
-        CAMERA_INDEX,
-        cv2.CAP_DSHOW
-    )
+    # Important settings for unstable ESP32-CAM streams
+    camera = cv2.VideoCapture(ESP32CAM_STREAM_URL, cv2.CAP_FFMPEG)
+    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    camera.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000)
+    camera.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
 
     if not camera.isOpened():
-
-        print(
-            f"[CAMERA] ERROR: "
-            f"Cannot open camera {CAMERA_INDEX}"
-        )
-
+        print("[CAMERA] ERROR: Cannot open ESP32-CAM stream")
         return False
 
-    camera.set(
-        cv2.CAP_PROP_FRAME_WIDTH,
-        CAMERA_WIDTH
-    )
-
-    camera.set(
-        cv2.CAP_PROP_FRAME_HEIGHT,
-        CAMERA_HEIGHT
-    )
-
-    camera.set(
-        cv2.CAP_PROP_BUFFERSIZE,
-        1
-    )
-
-    # Some webcams support MJPG and perform
-    # significantly better with it.
-    camera.set(
-        cv2.CAP_PROP_FOURCC,
-        cv2.VideoWriter_fourcc(
-            *"MJPG"
-        )
-    )
-
-    actual_width = int(
-        camera.get(
-            cv2.CAP_PROP_FRAME_WIDTH
-        )
-    )
-
-    actual_height = int(
-        camera.get(
-            cv2.CAP_PROP_FRAME_HEIGHT
-        )
-    )
-
-    actual_fps = camera.get(
-        cv2.CAP_PROP_FPS
-    )
-
-    print(
-        f"[CAMERA] Opened successfully"
-    )
-
-    print(
-        f"[CAMERA] Resolution: "
-        f"{actual_width}x{actual_height}"
-    )
-
-    print(
-        f"[CAMERA] Driver FPS: "
-        f"{actual_fps:.1f}"
-    )
-
+    print("[CAMERA] ESP32-CAM connected")
     return True
 
 
-# =========================================================
-# CAMERA CAPTURE
-# =========================================================
-
 def camera_loop():
-
-    global latest_frame
-    global latest_frame_time
-    global running
-
-    print(
-        "[CAMERA] Capture thread started"
-    )
+    global latest_frame, running
+    print("[CAMERA] Capture thread started")
 
     frame_counter = 0
-
     fps_start = time.time()
+    fail_count = 0
 
     while running:
-
-        if camera is None:
-
-            time.sleep(0.05)
-
+        if camera is None or not camera.isOpened():
+            print("[CAMERA] Reconnecting in 3 seconds...")
+            time.sleep(3)
+            open_camera()
+            fail_count = 0
             continue
 
         success, frame = camera.read()
 
-        if not success:
+        if not success or frame is None:
+            fail_count += 1
+            print(f"[CAMERA] Frame failed ({fail_count})")
 
-            print(
-                "[CAMERA] Frame read failed"
-            )
-
-            time.sleep(0.1)
-
+            if fail_count >= 5:
+                print("[CAMERA] Too many failures → full reconnect")
+                try:
+                    camera.release()
+                except:
+                    pass
+                time.sleep(2)
+                open_camera()
+                fail_count = 0
+            else:
+                time.sleep(0.3)
             continue
 
-        # -------------------------------------------------
-        # IMPORTANT
-        #
-        # Only keep ONE frame.
-        #
-        # Never build a queue of old frames.
-        # -------------------------------------------------
+        fail_count = 0  # reset on success
+
+        if frame.shape[1] != CAMERA_WIDTH or frame.shape[0] != CAMERA_HEIGHT:
+            frame = cv2.resize(frame, (CAMERA_WIDTH, CAMERA_HEIGHT))
 
         with frame_lock:
-
             latest_frame = frame
 
-            latest_frame_time = time.time()
-
         frame_counter += 1
-
-        # Print camera FPS every 5 seconds.
-
-        elapsed = (
-            time.time() - fps_start
-        )
-
-        if elapsed >= 5:
-
-            fps = (
-                frame_counter /
-                elapsed
-            )
-
-            print(
-                f"[CAMERA] Capture FPS: "
-                f"{fps:.1f}"
-            )
-
+        if time.time() - fps_start >= 5:
+            print(f"[CAMERA] Capture FPS: {frame_counter / 5:.1f}")
             frame_counter = 0
             fps_start = time.time()
-
-
-# =========================================================
-# LATEST FRAME
-# =========================================================
-
 def get_frame():
-
     with frame_lock:
-
         if latest_frame is None:
             return None
-
         return latest_frame.copy()
 
 
 # =========================================================
 # YOLO
 # =========================================================
-def detect_persons(frame):
 
+def detect_persons(frame):
     if model is None:
         return []
 
@@ -342,30 +178,19 @@ def detect_persons(frame):
         imgsz=416,
         classes=[0],
         verbose=False,
+        device=0,
     )
 
     detections = []
-
     for result in results:
-
         if result.boxes is None:
             continue
-
         for box in result.boxes:
-
-            confidence = float(box.conf[0])
-
-            x1, y1, x2, y2 = map(
-                int,
-                box.xyxy[0].tolist()
-            )
-
+            conf = float(box.conf[0])
+            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
             detections.append({
                 "class": "person",
-                "confidence": round(
-                    confidence,
-                    3
-                ),
+                "confidence": round(conf, 3),
                 "box": {
                     "x": x1,
                     "y": y1,
@@ -373,236 +198,106 @@ def detect_persons(frame):
                     "height": y2 - y1,
                 }
             })
-
     return detections
+
+
 # =========================================================
 # FACE WORKER
 # =========================================================
 
 def face_worker():
-
     global latest_faces
-    global running
-
-    interval = (
-        1.0 /
-        max(FACE_FPS, 0.1)
-    )
-
-    print(
-        f"[FACE] Worker started "
-        f"target={FACE_FPS} FPS"
-    )
+    interval = 1.0 / max(FACE_FPS, 0.1)
+    print(f"[FACE] Worker started (target {FACE_FPS} FPS)")
 
     while running:
+        start = time.time()
 
-        started = time.time()
+        with ai_lock:
+            has_person = len(latest_detections) > 0
 
-        frame = get_frame()
+        if has_person:
+            frame = get_frame()
+            if frame is not None:
+                try:
+                    faces = recognize_frame(frame)
+                    with ai_lock:
+                        latest_faces = faces
+                except Exception as e:
+                    print(f"[FACE] Error: {e}")
+        else:
+            with ai_lock:
+                latest_faces = []
 
-        if frame is not None:
-
-            try:
-
-                faces = recognize_frame(
-                    frame
-                )
-
-                with ai_lock:
-
-                    latest_faces = faces
-
-            except Exception as exc:
-
-                print(
-                    f"[FACE] ERROR: "
-                    f"{exc}"
-                )
-
-        elapsed = (
-            time.time() - started
-        )
-
-        remaining = (
-            interval - elapsed
-        )
-
+        remaining = interval - (time.time() - start)
         if remaining > 0:
-
-            time.sleep(
-                remaining
-            )
+            time.sleep(remaining)
 
 
 # =========================================================
-# SECURITY STATE
+# SECURITY
 # =========================================================
 
-def determine_security_state(
-    person_count,
-    faces
-):
-
+def determine_security_state(person_count, faces):
     if person_count <= 0:
-
         return "NONE"
 
     if not faces:
-
         return "PERSON"
 
-    unknown = sum(
-        1
-        for face in faces
-        if not face.get("known", False)
-    )
-
-    known = sum(
-        1
-        for face in faces
-        if face.get("known", False)
-    )
+    unknown = sum(1 for f in faces if not f.get("known", False))
+    known = sum(1 for f in faces if f.get("known", False))
 
     if unknown > 0:
-
         return "INTRUDER"
-
     if known > 0:
-
         return "OWNER"
-
     return "PERSON"
 
 
-# =========================================================
-# EVENT
-# =========================================================
-
-def queue_event(
-    event_type,
-    detection_data
-):
-
+def queue_event(event_type, data):
     event = {
-
-        "event":
-            event_type,
-
-        "source":
-            SOURCE,
-
-        "personCount":
-            detection_data.get(
-                "personCount",
-                0
-            ),
-
-        "detections":
-            detection_data.get(
-                "detections",
-                []
-            ),
-
-        "faces":
-            detection_data.get(
-                "faces",
-                []
-            ),
-
-        "securityState":
-            detection_data.get(
-                "securityState",
-                "NONE"
-            ),
-
-        "timestamp":
-            detection_data.get(
-                "timestamp"
-            ),
+        "event": event_type,
+        "source": SOURCE,
+        "personCount": data.get("personCount", 0),
+        "detections": data.get("detections", []),
+        "faces": data.get("faces", []),
+        "securityState": data.get("securityState", "NONE"),
+        "timestamp": data.get("timestamp"),
     }
-
     try:
-
-        event_queue.put_nowait(
-            event
-        )
-
+        event_queue.put_nowait(event)
     except queue.Full:
-
-        print(
-            "[EVENT] Queue full"
-        )
+        print("[EVENT] Queue full")
 
 
-# =========================================================
-# SECURITY TRANSITIONS
-# =========================================================
-
-def process_security_state(
-    new_state,
-    detection_data
-):
-
-    global security_state
-    global last_event_type
-    global last_event_time
+def process_security_state(new_state, data):
+    global security_state, last_event_type, last_event_time
 
     if new_state == security_state:
-
         return
 
-    previous = security_state
-
+    print(f"[VISION] Security: {security_state} → {new_state}")
     security_state = new_state
 
-    print(
-        f"[VISION] Security state: "
-        f"{previous} -> {new_state}"
-    )
-
     event_type = None
-
     if new_state == "INTRUDER":
-
-        event_type = (
-            "INTRUDER_DETECTED"
-        )
-
+        event_type = "INTRUDER_DETECTED"
     elif new_state == "OWNER":
-
-        event_type = (
-            "OWNER_DETECTED"
-        )
-
+        event_type = "OWNER_DETECTED"
     elif new_state == "PERSON":
+        event_type = "PERSON_DETECTED"
 
-        event_type = (
-            "PERSON_DETECTED"
-        )
-
-    if event_type is None:
-
+    if not event_type:
         return
 
     now = time.time()
-
-    if (
-        event_type == last_event_type
-        and
-        now - last_event_time
-        < ALERT_COOLDOWN
-    ):
-
+    if event_type == last_event_type and (now - last_event_time) < ALERT_COOLDOWN:
         return
 
     last_event_type = event_type
-
     last_event_time = now
-
-    queue_event(
-        event_type,
-        detection_data
-    )
+    queue_event(event_type, data)
 
 
 # =========================================================
@@ -610,155 +305,59 @@ def process_security_state(
 # =========================================================
 
 def ai_worker():
-
-    global latest_detections
-    global latest_detection
-    global running
-
-    interval = (
-        1.0 /
-        max(YOLO_FPS, 0.1)
-    )
-
-    print(
-        f"[AI] Worker started "
-        f"target={YOLO_FPS} FPS"
-    )
+    global latest_detections, latest_detection
+    interval = 1.0 / max(YOLO_FPS, 0.1)
+    print(f"[AI] YOLO worker started (target {YOLO_FPS} FPS)")
 
     counter = 0
-
     fps_start = time.time()
 
     while running:
-
-        started = time.time()
-
+        start = time.time()
         frame = get_frame()
 
         if frame is None:
-
-            time.sleep(0.01)
-
+            time.sleep(0.05)
             continue
 
-        # -------------------------------------------------
-        # YOLO
-        # -------------------------------------------------
-
         try:
-
             detections = detect_persons(frame)
-
-        except Exception as exc:
-
-            print(
-                f"[YOLO] ERROR: "
-                f"{exc}"
-            )
-
+        except Exception as e:
+            print(f"[YOLO] Error: {e}")
             detections = []
 
-        person_count = len(
-            detections
-        )
-
-        # -------------------------------------------------
-        # Face results
-        # -------------------------------------------------
+        person_count = len(detections)
 
         with ai_lock:
+            faces = list(latest_faces)
 
-            faces = list(
-                latest_faces
-            )
-
-        # -------------------------------------------------
-        # Security
-        # -------------------------------------------------
-
-        state = determine_security_state(
-            person_count,
-            faces
-        )
-
-        timestamp = (
-            datetime.now(
-                timezone.utc
-            ).isoformat()
-        )
+        state = determine_security_state(person_count, faces)
+        timestamp = datetime.now(timezone.utc).isoformat()
 
         data = {
-
-            "personCount":
-                person_count,
-
-            "detections":
-                detections,
-
-            "faces":
-                faces,
-
-            "securityState":
-                state,
-
-            "timestamp":
-                timestamp,
-
-            "source":
-                SOURCE
+            "personCount": person_count,
+            "detections": detections,
+            "faces": faces,
+            "securityState": state,
+            "timestamp": timestamp,
+            "source": SOURCE,
         }
 
         with ai_lock:
-
             latest_detections = detections
-
             latest_detection = data
 
-        process_security_state(
-            state,
-            data
-        )
+        process_security_state(state, data)
 
         counter += 1
-
-        elapsed_fps = (
-            time.time() -
-            fps_start
-        )
-
-        if elapsed_fps >= 5:
-
-            actual_fps = (
-                counter /
-                elapsed_fps
-            )
-
-            print(
-                f"[AI] Actual YOLO FPS: "
-                f"{actual_fps:.1f}"
-            )
-
+        if time.time() - fps_start >= 5:
+            print(f"[AI] Actual YOLO FPS: {counter / 5:.1f}")
             counter = 0
-
             fps_start = time.time()
 
-        # -------------------------------------------------
-        # DO NOT BLOCK THE CAMERA
-        # -------------------------------------------------
-
-        elapsed = (
-            time.time() - started
-        )
-
-        remaining = (
-            interval - elapsed
-        )
-
+        remaining = interval - (time.time() - start)
         if remaining > 0:
-
-            time.sleep(
-                remaining
-            )
+            time.sleep(remaining)
 
 
 # =========================================================
@@ -766,347 +365,116 @@ def ai_worker():
 # =========================================================
 
 def event_sender():
-
-    print(
-        "[EVENT] Sender started"
-    )
-
+    print("[EVENT] Sender started")
     session = requests.Session()
 
     while running:
-
         try:
-
-            event = event_queue.get(
-                timeout=0.5
-            )
-
+            event = event_queue.get(timeout=0.5)
         except queue.Empty:
-
             continue
 
         try:
-
-            response = session.post(
-
-                NODE_VISION_EVENT_URL,
-
-                json=event,
-
-                timeout=1.0
-
-            )
-
-            print(
-                f"[EVENT] "
-                f"{event['event']} "
-                f"HTTP {response.status_code}"
-            )
-
-        except requests.RequestException as exc:
-
-            print(
-                f"[EVENT] Send failed: "
-                f"{exc}"
-            )
-
+            r = session.post(NODE_VISION_EVENT_URL, json=event, timeout=1.5)
+            print(f"[EVENT] {event['event']} → HTTP {r.status_code}")
+        except Exception as e:
+            print(f"[EVENT] Failed: {e}")
         finally:
-
             event_queue.task_done()
 
 
 # =========================================================
-# DRAW AI OVERLAY
+# DRAW OVERLAY
 # =========================================================
 
 def draw_overlay(frame):
-
     output = frame.copy()
 
     with ai_lock:
-
-        detections = list(
-            latest_detections
-        )
-
-        faces = list(
-            latest_faces
-        )
-
+        detections = list(latest_detections)
+        faces = list(latest_faces)
         state = security_state
 
-    # -----------------------------------------------------
-    # Person boxes
-    # -----------------------------------------------------
-
-    for detection in detections:
-
-        box = detection["box"]
-
-        x = box["x"]
-        y = box["y"]
-
-        w = box["width"]
-        h = box["height"]
-
-        confidence = detection[
-            "confidence"
-        ]
-
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (0, 255, 0),
-            2
-        )
-
-        cv2.putText(
-            output,
-            f"PERSON {confidence:.2f}",
-            (
-                x,
-                max(y - 8, 20)
-            ),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (0, 255, 0),
-            2
-        )
-
-    # -----------------------------------------------------
-    # Faces
-    # -----------------------------------------------------
+    for det in detections:
+        box = det["box"]
+        x, y, w, h = box["x"], box["y"], box["width"], box["height"]
+        cv2.rectangle(output, (x, y), (x + w, y + h), (0, 255, 0), 2)
+        cv2.putText(output, f"PERSON {det['confidence']:.2f}",
+                    (x, max(y - 8, 20)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
 
     for face in faces:
-
         box = face["box"]
+        x, y, w, h = box["x"], box["y"], box["width"], box["height"]
+        known = face.get("known", False)
+        color = (0, 255, 0) if known else (0, 0, 255)
+        label = f"{face.get('identity', 'unknown')} {face.get('confidence', 0):.2f}"
+        if not known:
+            label = f"UNKNOWN {face.get('confidence', 0):.2f}"
 
-        x = box["x"]
-        y = box["y"]
+        cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
+        cv2.putText(output, label, (x, max(y - 8, 20)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
-        w = box["width"]
-        h = box["height"]
+    color = (0, 255, 0) if state in ["OWNER", "NONE"] else (0, 0, 255)
+    cv2.putText(output, f"SECURITY: {state}", (15, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2)
 
-        known = face.get(
-            "known",
-            False
-        )
-
-        identity = face.get(
-            "identity"
-        )
-
-        confidence = face.get(
-            "confidence",
-            0
-        )
-
-        if known:
-
-            label = (
-                f"{identity} "
-                f"{confidence:.2f}"
-            )
-
-        else:
-
-            label = (
-                f"UNKNOWN "
-                f"{confidence:.2f}"
-            )
-
-        cv2.rectangle(
-            output,
-            (x, y),
-            (x + w, y + h),
-            (255, 0, 0),
-            2
-        )
-
-        cv2.putText(
-            output,
-            label,
-            (
-                x,
-                max(y - 8, 20)
-            ),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 0, 0),
-            2
-        )
-
-    # -----------------------------------------------------
-    # Security state
-    # -----------------------------------------------------
-
-    cv2.putText(
-        output,
-        f"SECURITY: {state}",
-        (15, 30),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.75,
-        (0, 255, 0),
-        2
-    )
+    cv2.putText(output, "ESP32-CAM", (15, output.shape[0] - 15),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
 
     return output
 
 
 # =========================================================
-# STREAM
+# STREAM + API
 # =========================================================
 
 def generate_stream():
-
     while True:
-
         frame = get_frame()
-
         if frame is None:
-
-            time.sleep(0.01)
-
+            time.sleep(0.05)
             continue
 
-        # -------------------------------------------------
-        # IMPORTANT:
-        #
-        # Stream uses the newest camera frame.
-        #
-        # AI is NOT required to produce this frame.
-        # -------------------------------------------------
-
-        output = draw_overlay(
-            frame
-        )
-
-        ok, jpeg = cv2.imencode(
-
-            ".jpg",
-
-            output,
-
-            [
-                cv2.IMWRITE_JPEG_QUALITY,
-                JPEG_QUALITY
-            ]
-
-        )
-
+        output = draw_overlay(frame)
+        ok, jpeg = cv2.imencode(".jpg", output, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
         if not ok:
-
             continue
 
         data = jpeg.tobytes()
-
-        yield (
-
-            b"--frame\r\n"
-
-            b"Content-Type: image/jpeg\r\n"
-
-            b"Content-Length: "
-            + str(len(data)).encode()
-            + b"\r\n\r\n"
-
-            + data
-
-            + b"\r\n"
-
-        )
-
-        # Do NOT sleep here.
-        #
-        # The browser controls the stream rate.
-        # The capture thread always provides the newest frame.
+        yield (b"--frame\r\n"
+               b"Content-Type: image/jpeg\r\n"
+               b"Content-Length: " + str(len(data)).encode() + b"\r\n\r\n" +
+               data + b"\r\n")
 
 
 @app.get("/stream")
 def stream():
+    return Response(generate_stream(),
+                    mimetype="multipart/x-mixed-replace; boundary=frame")
 
-    return Response(
-
-        generate_stream(),
-
-        mimetype=(
-            "multipart/x-mixed-replace;"
-            " boundary=frame"
-        )
-
-    )
-
-
-# =========================================================
-# DETECTION API
-# =========================================================
 
 @app.get("/api/detection")
 def detection():
-
     with ai_lock:
+        data = dict(latest_detection)
+    return jsonify({"success": True, **data})
 
-        data = dict(
-            latest_detection
-        )
-
-    return jsonify({
-
-        "success": True,
-
-        **data
-
-    })
-
-
-# =========================================================
-# HEALTH
-# =========================================================
 
 @app.get("/health")
 def health():
-
     with frame_lock:
-
-        camera_available = (
-            latest_frame is not None
-        )
-
+        camera_ok = latest_frame is not None
     return jsonify({
-
         "success": True,
-
-        "service":
-            "vision",
-
-        "enabled":
-            VISION_ENABLED,
-
-        "running":
-            running,
-
-        "source":
-            SOURCE,
-
-        "cameraIndex":
-            CAMERA_INDEX,
-
-        "resolution":
-            f"{CAMERA_WIDTH}x{CAMERA_HEIGHT}",
-
-        "yoloTargetFPS":
-            YOLO_FPS,
-
-        "faceTargetFPS":
-            FACE_FPS,
-
-        "cameraAvailable":
-            camera_available,
-
-        "securityState":
-            security_state,
-
+        "service": "vision",
+        "source": SOURCE,
+        "running": running,
+        "cameraAvailable": camera_ok,
+        "securityState": security_state,
+        "yoloTargetFPS": YOLO_FPS,
+        "faceTargetFPS": FACE_FPS,
     })
 
 
@@ -1115,197 +483,62 @@ def health():
 # =========================================================
 
 def main():
+    global model, running
 
-    global model
-    global running
-
-    print()
-    print(
-        "=========================================="
-    )
-    print(
-        "       MECHX4 VISION ENGINE v2"
-    )
-    print(
-        "=========================================="
-    )
-    print()
+    print("\n==========================================")
+    print("   MECHX4 VISION ENGINE — ESP32-CAM")
+    print("==========================================\n")
 
     if not VISION_ENABLED:
-
-        print(
-            "[VISION] Disabled"
-        )
-
-        app.run(
-            host="127.0.0.1",
-            port=PORT,
-            threaded=True
-        )
-
+        print("[VISION] Disabled")
+        app.run(host="127.0.0.1", port=PORT, threaded=True)
         return
 
-    print(
-        f"[VISION] Camera: {CAMERA_INDEX}"
-    )
+    print(f"[VISION] Stream URL : {ESP32CAM_STREAM_URL}")
+    print(f"[VISION] YOLO FPS   : {YOLO_FPS}")
+    print(f"[VISION] Face FPS   : {FACE_FPS}\n")
 
-    print(
-        f"[VISION] Resolution: "
-        f"{CAMERA_WIDTH}x{CAMERA_HEIGHT}"
-    )
-
-    print(
-        f"[VISION] YOLO target: "
-        f"{YOLO_FPS} FPS"
-    )
-
-    print(
-        f"[VISION] Face target: "
-        f"{FACE_FPS} FPS"
-    )
-
-    print()
-
-    # -----------------------------------------------------
-    # YOLO
-    # -----------------------------------------------------
-
-    print(
-        "[VISION] Loading YOLO..."
-    )
-
-    model = YOLO(
-        MODEL_NAME
-    )
-
-    print(
-        "[VISION] YOLO ready"
-    )
-
-    # -----------------------------------------------------
-    # Face database
-    # -----------------------------------------------------
+    print("[VISION] Loading YOLO...")
+    model = YOLO(MODEL_NAME)
+    model.to("cuda")
+    print(f"[VISION] YOLO running on: {next(model.model.parameters()).device}")
 
     if FACE_ENABLED:
-
-        print(
-            "[FACE] Loading owner database..."
-        )
-
+        print("[FACE] Loading owner faces...")
         load_owner_faces()
-
-        print(
-            "[FACE] Owner database ready"
-        )
-
-    # -----------------------------------------------------
-    # Camera
-    # -----------------------------------------------------
+        print("[FACE] Ready")
 
     if not open_camera():
-
-        print(
-            "[VISION] Cannot start camera"
-        )
-
+        print("[VISION] Failed to open camera")
         return
 
     running = True
 
-    # -----------------------------------------------------
-    # Workers
-    # -----------------------------------------------------
-
     workers = [
-
-        threading.Thread(
-            target=camera_loop,
-            daemon=True,
-            name="Camera"
-        ),
-
-        threading.Thread(
-            target=ai_worker,
-            daemon=True,
-            name="YOLO"
-        ),
-
-        threading.Thread(
-            target=event_sender,
-            daemon=True,
-            name="Events"
-        ),
-
+        threading.Thread(target=camera_loop, daemon=True, name="Camera"),
+        threading.Thread(target=ai_worker, daemon=True, name="YOLO"),
+        threading.Thread(target=event_sender, daemon=True, name="Events"),
     ]
 
     if FACE_ENABLED:
+        workers.append(threading.Thread(target=face_worker, daemon=True, name="Face"))
 
-        workers.append(
+    for w in workers:
+        w.start()
 
-            threading.Thread(
-                target=face_worker,
-                daemon=True,
-                name="Face"
-            )
-
-        )
-
-    for worker in workers:
-
-        worker.start()
-
-    print()
-
-    print(
-        "[VISION] Workers started"
-    )
-
-    print(
-        f"[VISION] Stream: "
-        f"http://127.0.0.1:{PORT}/stream"
-    )
-
-    print(
-        f"[VISION] Detection: "
-        f"http://127.0.0.1:{PORT}/api/detection"
-    )
-
-    print(
-        f"[VISION] Health: "
-        f"http://127.0.0.1:{PORT}/health"
-    )
-
-    print()
+    print("\n[VISION] All workers started")
+    print(f"[VISION] Stream    → http://127.0.0.1:{PORT}/stream")
+    print(f"[VISION] Detection → http://127.0.0.1:{PORT}/api/detection")
+    print(f"[VISION] Health    → http://127.0.0.1:{PORT}/health\n")
 
     try:
-
-        app.run(
-
-            host="127.0.0.1",
-
-            port=PORT,
-
-            threaded=True
-
-        )
-
+        app.run(host="127.0.0.1", port=PORT, threaded=True)
     finally:
-
         running = False
-
-        if camera is not None:
-
+        if camera:
             camera.release()
+        print("[VISION] Shutdown complete")
 
-        print(
-            "[VISION] Shutdown complete"
-        )
-
-
-# =========================================================
-# ENTRY
-# =========================================================
 
 if __name__ == "__main__":
-
     main()

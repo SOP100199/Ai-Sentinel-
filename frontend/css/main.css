@@ -6,7 +6,8 @@
    ========================================================================== */
 
 :root {
-  --font: "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+  --font:
+    "Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
   --radius: 8px;
   --radius-sm: 5px;
@@ -99,7 +100,7 @@
   --text-2: #4c5b68;
   --text-3: #8a98a5;
   --accent: #0f7fd1;
-  --accent-soft: rgba(15, 127, 209, 0.10);
+  --accent-soft: rgba(15, 127, 209, 0.1);
   --accent-contrast: #ffffff;
   --shadow: 0 6px 20px rgba(20, 40, 60, 0.08);
   --hover: #eef2f5;
@@ -123,7 +124,7 @@
   --text-2: #45545f;
   --text-3: #81909b;
   --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.10);
+  --accent-soft: rgba(37, 99, 235, 0.1);
   --accent-contrast: #ffffff;
   --shadow: 0 6px 20px rgba(15, 40, 65, 0.09);
   --hover: #eef3f7;
@@ -148,9 +149,14 @@
 /* --------------------------------------------------------------------------
    Base
    -------------------------------------------------------------------------- */
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
-html, body { height: 100%; }
+html,
+body {
+  height: 100%;
+}
 
 body {
   margin: 0;
@@ -160,15 +166,37 @@ body {
   font-size: 14px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
-  transition: background var(--transition), color var(--transition);
+  transition:
+    background var(--transition),
+    color var(--transition);
 }
 
-h1, h2, h3, h4, h5 { margin: 0 0 0.35em; font-weight: 600; letter-spacing: 0.01em; }
-h1 { font-size: 22px; }
-h2 { font-size: 17px; }
-h3 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-3); }
+h1,
+h2,
+h3,
+h4,
+h5 {
+  margin: 0 0 0.35em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+h1 {
+  font-size: 22px;
+}
+h2 {
+  font-size: 17px;
+}
+h3 {
+  font-size: 14px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
 
-a { color: var(--accent); text-decoration: none; }
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
 
 button {
   font-family: inherit;
@@ -176,19 +204,35 @@ button {
 }
 
 /* Focus visibility */
-a:focus-visible, button:focus-visible, input:focus-visible,
-textarea:focus-visible, select:focus-visible {
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.hidden { display: none !important; }
+.hidden {
+  display: none !important;
+}
 
-code, .mono { font-family: var(--font-mono); }
+code,
+.mono {
+  font-family: var(--font-mono);
+}
 
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
 
 /* ==========================================================================
    Premium ambient background (dark themes only)
@@ -200,9 +244,17 @@ body::before {
   inset: 0;
   z-index: -2;
   background:
-    radial-gradient(600px 500px at 12% 8%,  var(--glow-accent), transparent 60%),
-    radial-gradient(700px 600px at 88% 20%, rgba(123, 92, 255, 0.18), transparent 62%),
-    radial-gradient(900px 700px at 70% 95%, rgba(53, 182, 255, 0.12), transparent 60%),
+    radial-gradient(600px 500px at 12% 8%, var(--glow-accent), transparent 60%),
+    radial-gradient(
+      700px 600px at 88% 20%,
+      rgba(123, 92, 255, 0.18),
+      transparent 62%
+    ),
+    radial-gradient(
+      900px 700px at 70% 95%,
+      rgba(53, 182, 255, 0.12),
+      transparent 60%
+    ),
     var(--bg);
   background-repeat: no-repeat;
   background-attachment: fixed;
@@ -215,10 +267,14 @@ body::after {
   z-index: -1;
   pointer-events: none;
   background-image:
-    linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
   background-size: 44px 44px;
-  mask-image: radial-gradient(ellipse 70% 70% at 50% 30%, #000 0%, transparent 100%);
+  mask-image: radial-gradient(
+    ellipse 70% 70% at 50% 30%,
+    #000 0%,
+    transparent 100%
+  );
 }
 [data-theme="light"] body::before,
 [data-theme="slate"] body::before,
@@ -227,7 +283,204 @@ body::after {
   animation: none;
 }
 @keyframes aurora {
-  0%   { filter: hue-rotate(0deg); background-position: 0% 0%, 100% 0%, 0% 100%; }
-  50%  { filter: hue-rotate(10deg); background-position: 10% 5%, 90% 15%, 10% 90%; }
-  100% { filter: hue-rotate(0deg); background-position: 0% 0%, 100% 0%, 0% 100%; }
+  0% {
+    filter: hue-rotate(0deg);
+    background-position:
+      0% 0%,
+      100% 0%,
+      0% 100%;
+  }
+  50% {
+    filter: hue-rotate(10deg);
+    background-position:
+      10% 5%,
+      90% 15%,
+      10% 90%;
+  }
+  100% {
+    filter: hue-rotate(0deg);
+    background-position:
+      0% 0%,
+      100% 0%,
+      0% 100%;
+  }
+}
+.mic-btn.listening {
+  background: #ff3b3b !important;
+  color: white;
+  animation: pulse 1s infinite;
+}
+
+@keyframes pulse {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+/* ===== Microphone Button ===== */
+.mic-btn {
+  transition: all 0.2s ease;
+}
+.mic-btn.listening {
+  background: #ff3b3b !important;
+  color: white;
+  transform: scale(1.1);
+  box-shadow: 0 0 0 6px rgba(255, 59, 59, 0.25);
+}
+
+/* ===== Call Overlay ===== */
+.call-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+.call-overlay.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.call-card {
+  background: linear-gradient(145deg, #1a1f2e, #0f131c);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 28px;
+  padding: 40px 36px;
+  width: min(380px, 90vw);
+  text-align: center;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
+  animation: callIn 0.35s ease;
+}
+
+@keyframes callIn {
+  from {
+    transform: scale(0.85);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.call-avatar {
+  position: relative;
+  width: 110px;
+  height: 110px;
+  margin: 0 auto 22px;
+}
+.avatar-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid #35b6ff;
+  animation: ringPulse 1.6s ease-out infinite;
+}
+.avatar-core {
+  position: absolute;
+  inset: 12px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #35b6ff, #7b5cff);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 700;
+  color: white;
+}
+
+@keyframes ringPulse {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+.call-status {
+  font-size: 14px;
+  color: #8b9bb4;
+  margin-bottom: 8px;
+}
+.call-transcript {
+  font-size: 18px;
+  font-weight: 500;
+  color: #e8eef8;
+  min-height: 28px;
+  margin-bottom: 24px;
+}
+
+/* Spectrum */
+.spectrum {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  height: 50px;
+  margin-bottom: 18px;
+}
+.spectrum .bar {
+  width: 6px;
+  height: 12px;
+  background: linear-gradient(to top, #35b6ff, #7b5cff);
+  border-radius: 4px;
+  animation: none;
+}
+@keyframes spectrumJump {
+  0% {
+    height: 10px;
+  }
+  100% {
+    height: 42px;
+  }
+}
+
+.call-hint {
+  font-size: 13px;
+  color: #6b7a90;
+}
+
+.call-send-btn {
+  margin-top: 10px;
+  padding: 12px 32px;
+  border-radius: 30px;
+  border: none;
+  background: linear-gradient(135deg, #35b6ff, #7b5cff);
+  color: white;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.call-send-btn:hover {
+  transform: scale(1.05);
+  box-shadow: 0 8px 25px rgba(53, 182, 255, 0.35);
+}
+.particle-canvas {
+  width: 140px;
+  height: 140px;
+  margin: 0 auto;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.call-avatar {
+  width: 140px;
+  height: 140px;
+  margin: 0 auto 20px;
+  position: relative;
 }
