@@ -3,6 +3,7 @@ import time
 import threading
 import queue
 from datetime import datetime, timezone
+from pathlib import Path
 
 import cv2
 import requests
@@ -12,24 +13,31 @@ from ultralytics import YOLO
 
 from face_recognition_service import load_owner_faces, recognize_frame
 
-load_dotenv()
+# =========================================================
+# LOAD .ENV FROM PROJECT ROOT
+# =========================================================
+env_path = Path(__file__).resolve().parent.parent / ".env"
+print(f"[DEBUG] Loading .env from: {env_path}")
+print(f"[DEBUG] .env exists: {env_path.exists()}")
 
+# Force override existing environment variables
+load_dotenv(dotenv_path=env_path, override=True)
+
+print(f"[DEBUG] FACE_RECOGNITION_ENABLED = {os.getenv('FACE_RECOGNITION_ENABLED')}")
+print(f"[DEBUG] FACE_PROCESS_FPS = {os.getenv('FACE_PROCESS_FPS')}")
 # =========================================================
 # CONFIG
 # =========================================================
 
 VISION_ENABLED = os.getenv("VISION_ENABLED", "1") == "1"
-
-ESP32CAM_STREAM_URL = os.getenv(
-    "ESP32CAM_STREAM_URL",
-)
+ESP32CAM_STREAM_URL = os.getenv("ESP32CAM_STREAM_URL")
 
 CAMERA_WIDTH = int(os.getenv("VISION_CAMERA_WIDTH", "640"))
 CAMERA_HEIGHT = int(os.getenv("VISION_CAMERA_HEIGHT", "480"))
 
 YOLO_CONFIDENCE = float(os.getenv("VISION_CONFIDENCE", "0.45"))
 YOLO_FPS = float(os.getenv("VISION_PROCESS_FPS", "12"))
-FACE_FPS = float(os.getenv("FACE_PROCESS_FPS", "2"))
+FACE_FPS = float(os.getenv("FACE_PROCESS_FPS", "3"))
 
 PORT = int(os.getenv("VISION_PORT", "5001"))
 MODEL_NAME = os.getenv("VISION_MODEL", "yolo11n.pt")
@@ -82,7 +90,7 @@ last_event_time = 0.0
 model = None
 
 # =========================================================
-# CAMERA (ESP32-CAM)
+# CAMERA
 # =========================================================
 
 def open_camera():
@@ -95,15 +103,17 @@ def open_camera():
         except:
             pass
 
-    # Important settings for unstable ESP32-CAM streams
     camera = cv2.VideoCapture(ESP32CAM_STREAM_URL, cv2.CAP_FFMPEG)
     camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    camera.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000)
-    camera.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
+    camera.set(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000)
+    camera.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000)
 
     if not camera.isOpened():
         print("[CAMERA] ERROR: Cannot open ESP32-CAM stream")
         return False
+
+    for _ in range(5):
+        camera.read()
 
     print("[CAMERA] ESP32-CAM connected")
     return True
@@ -129,10 +139,8 @@ def camera_loop():
 
         if not success or frame is None:
             fail_count += 1
-            print(f"[CAMERA] Frame failed ({fail_count})")
-
-            if fail_count >= 5:
-                print("[CAMERA] Too many failures → full reconnect")
+            if fail_count >= 8:
+                print("[CAMERA] Too many failures → reconnecting")
                 try:
                     camera.release()
                 except:
@@ -141,10 +149,10 @@ def camera_loop():
                 open_camera()
                 fail_count = 0
             else:
-                time.sleep(0.3)
+                time.sleep(0.2)
             continue
 
-        fail_count = 0  # reset on success
+        fail_count = 0
 
         if frame.shape[1] != CAMERA_WIDTH or frame.shape[0] != CAMERA_HEIGHT:
             frame = cv2.resize(frame, (CAMERA_WIDTH, CAMERA_HEIGHT))
@@ -157,6 +165,8 @@ def camera_loop():
             print(f"[CAMERA] Capture FPS: {frame_counter / 5:.1f}")
             frame_counter = 0
             fps_start = time.time()
+
+
 def get_frame():
     with frame_lock:
         if latest_frame is None:
@@ -216,7 +226,7 @@ def face_worker():
         with ai_lock:
             has_person = len(latest_detections) > 0
 
-        if has_person:
+        if has_person and FACE_ENABLED:
             frame = get_frame()
             if frame is not None:
                 try:
@@ -408,9 +418,10 @@ def draw_overlay(frame):
         x, y, w, h = box["x"], box["y"], box["width"], box["height"]
         known = face.get("known", False)
         color = (0, 255, 0) if known else (0, 0, 255)
-        label = f"{face.get('identity', 'unknown')} {face.get('confidence', 0):.2f}"
-        if not known:
-            label = f"UNKNOWN {face.get('confidence', 0):.2f}"
+        name = face.get("identity", "unknown")
+        conf = face.get("confidence", 0)
+
+        label = f"{name} {conf:.2f}" if known else f"UNKNOWN {conf:.2f}"
 
         cv2.rectangle(output, (x, y), (x + w, y + h), color, 2)
         cv2.putText(output, label, (x, max(y - 8, 20)),
@@ -473,6 +484,7 @@ def health():
         "running": running,
         "cameraAvailable": camera_ok,
         "securityState": security_state,
+        "faceEnabled": FACE_ENABLED,
         "yoloTargetFPS": YOLO_FPS,
         "faceTargetFPS": FACE_FPS,
     })
@@ -496,7 +508,8 @@ def main():
 
     print(f"[VISION] Stream URL : {ESP32CAM_STREAM_URL}")
     print(f"[VISION] YOLO FPS   : {YOLO_FPS}")
-    print(f"[VISION] Face FPS   : {FACE_FPS}\n")
+    print(f"[VISION] Face FPS   : {FACE_FPS}")
+    print(f"[VISION] Face Enabled: {FACE_ENABLED}\n")
 
     print("[VISION] Loading YOLO...")
     model = YOLO(MODEL_NAME)
@@ -505,8 +518,11 @@ def main():
 
     if FACE_ENABLED:
         print("[FACE] Loading owner faces...")
-        load_owner_faces()
-        print("[FACE] Ready")
+        try:
+            load_owner_faces()
+            print("[FACE] Owner faces loaded successfully")
+        except Exception as e:
+            print(f"[FACE] Failed to load faces: {e}")
 
     if not open_camera():
         print("[VISION] Failed to open camera")
@@ -521,7 +537,9 @@ def main():
     ]
 
     if FACE_ENABLED:
-        workers.append(threading.Thread(target=face_worker, daemon=True, name="Face"))
+        workers.append(
+            threading.Thread(target=face_worker, daemon=True, name="Face")
+        )
 
     for w in workers:
         w.start()

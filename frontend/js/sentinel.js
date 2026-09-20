@@ -1,262 +1,405 @@
 /**
- * sentinel.js — Sentinel Rover page: status, camera, telemetry, movement
- * controls, patrol controls, emergency stop.
+ * sentinel.js — Sentinel Rover control page
+ * Manual drive + speed + patrol + telemetry + YOLO stream
  */
 (function () {
   const host = () => document.getElementById("page-sentinel");
   window.Sentinel = { render, onShow: refresh };
 
+  let currentSpeedPercent = 70; // 0-100
+
+  // Vision stream URL (same PC as vision_service.py)
+  // Later you can switch to: "/api/vision/stream"
+  const VISION_STREAM_URL = "/api/vision/stream";
+
+  // ===================== RENDER =====================
   function render() {
     const el = host();
-    const page = isActive();
-    el.innerHTML =
-      '<div class="page-head"><div><h1>Sentinel Rover</h1><div class="sub">ESP32 rover control & telemetry</div></div>' +
-      '<div class="spacer"><span id="roverStatusBadge"></span></div></div>' +
+    if (!el) return;
 
-      '<div class="grid" style="grid-template-columns: 1.4fr 1fr">' +
-      // Left column: camera + movement + patrol
-      '<div>' +
-      cameraPanel() +
-      '<div class="panel"><div class="panel-head"><span class="panel-title">Rover Control</span></div>' +
-      '<div class="mpad">' +
-      '<span></span><button class="m-btn" data-command="FORWARD">▲ FORWARD</button><span></span>' +
-      '<button class="m-btn" data-command="LEFT">◀ LEFT</button>' +
-      '<button class="m-btn m-stop" data-command="STOP" aria-label="Stop">■ STOP</button>' +
-      '<button class="m-btn" data-command="RIGHT">RIGHT ▶</button>' +
-      '<span></span><button class="m-btn" data-command="REVERSE">▼ REVERSE</button><span></span>' +
-      "</div>" +
-      '<div class="grid grid-3" style="margin-top:14px">' +
-      '<button class="btn ghost sm" data-command="MODE_MANUAL">Manual</button>' +
-      '<button class="btn ghost sm" data-command="MODE_AUTO">Autonomous</button>' +
-      '<button class="btn ghost sm" data-command="LIGHTS_ON">Lights</button>' +
-      "</div>" +
-      "</div>" +
+    el.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>Sentinel Rover</h1>
+          <div class="sub">ESP32 · L298N · Manual + Patrol · YOLO</div>
+        </div>
+        <div class="spacer">
+          <span class="route-chip" id="roverModeChip">MODE —</span>
+          <span class="route-chip" id="roverMotionChip">STOP</span>
+        </div>
+      </div>
 
-      patrolPanel() +
-      "</div>" +
+      <div class="sentinel-grid">
+        <!-- LEFT: Camera / Stream -->
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Camera</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn ghost sm" id="btnRefreshStream">Refresh</button>
+              <button class="btn ghost sm" id="btnFullscreen">Fullscreen</button>
+              <button class="btn ghost sm" id="btnSnapshot">Snapshot</button>
+            </div>
+          </div>
+          <div class="camera-box">
+            <div class="camera-placeholder" id="cameraPlaceholder">
+              <div class="cam-icon">📷</div>
+              <div>NO LIVE STREAM</div>
+              <div class="cam-hint">Starting vision stream…</div>
+            </div>
+            <img id="roverStream" class="camera-stream hidden" alt="Rover camera" />
+          </div>
+        </div>
 
-      // Right column: telemetry
-      '<div>' +
-      '<div class="panel"><div class="panel-head"><span class="panel-title">Telemetry</span></div>' +
-      '<div class="grid grid-2 telemetry-grid">' +
-      telemetryCard("Battery", "rover-battery", "%") +
-      telemetryCard("Wi-Fi Signal", "rover-signal", " dBm") +
-      telemetryCard("Speed", "rover-speed", " cm/s") +
-      telemetryCard("Distance", "rover-distance", " cm") +
-      telemetryCard("Temperature", "rover-temp", " °C") +
-      telemetryCard("Latency", "rover-latency", " ms") +
-      "</div>" +
-      '<div class="status-row"><span class="lbl">Mode</span><span class="val" id="roverModeVal">--</span></div>' +
-      '<div class="status-row"><span class="lbl">Connection</span><span class="val" id="roverConnVal">--</span></div>' +
-      "</div>" +
-      "</div>" +
-      "</div>";
+        <!-- RIGHT: Controls -->
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-title">Drive Controls</span>
+          </div>
+
+          <div class="dpad">
+            <button class="dpad-btn dpad-up" data-cmd="FORWARD" title="Forward">▲</button>
+            <button class="dpad-btn dpad-left" data-cmd="LEFT" title="Left">◀</button>
+            <button class="dpad-btn dpad-stop" data-cmd="STOP" title="Stop">■</button>
+            <button class="dpad-btn dpad-right" data-cmd="RIGHT" title="Right">▶</button>
+            <button class="dpad-btn dpad-down" data-cmd="REVERSE" title="Reverse">▼</button>
+          </div>
+
+          <div class="speed-block">
+            <div class="speed-label">
+              <span>Speed</span>
+              <span id="speedValue">${currentSpeedPercent}%</span>
+            </div>
+            <input type="range" id="speedSlider" min="0" max="100" value="${currentSpeedPercent}" />
+          </div>
+
+          <div class="action-row">
+            <button class="btn primary" id="btnStartPatrol">▶ Start Patrol</button>
+            <button class="btn ghost" id="btnStopPatrol">■ Stop Patrol</button>
+          </div>
+
+          <div class="action-row" style="margin-top:10px">
+            <button class="btn danger" id="btnEmergency">● EMERGENCY STOP</button>
+          </div>
+        </div>
+
+        <!-- Telemetry -->
+        <div class="panel telemetry-panel">
+          <div class="panel-head">
+            <span class="panel-title">Telemetry</span>
+          </div>
+          <div class="telemetry-grid">
+            <div class="tele-item">
+              <div class="tele-label">Distance</div>
+              <div class="tele-value" id="teleDistance">-- cm</div>
+            </div>
+            <div class="tele-item">
+              <div class="tele-label">Motion</div>
+              <div class="tele-value" id="teleMotion">STOP</div>
+            </div>
+            <div class="tele-item">
+              <div class="tele-label">Speed</div>
+              <div class="tele-value" id="teleSpeed">70%</div>
+            </div>
+            <div class="tele-item">
+              <div class="tele-label">Patrol</div>
+              <div class="tele-value" id="telePatrol">OFF</div>
+            </div>
+            <div class="tele-item">
+              <div class="tele-label">ESP32</div>
+              <div class="tele-value" id="teleEsp">--</div>
+            </div>
+            <div class="tele-item">
+              <div class="tele-label">Mode</div>
+              <div class="tele-value" id="teleMode">--</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    wire();
+    refresh();
+    showVisionStream();
   }
 
-  function cameraPanel() {
-    const set = (window.AppState && window.AppState.settings) || {};
-    const host = set.esp32Host || "";
-    const port = set.esp32Port || 81;
-    return (
-      '<div class="panel"><div class="panel-head"><span class="panel-title">Camera</span>' +
-      '<div class="cam-actions">' +
-      '<button class="btn sm" data-cam="fullscreen">⛶ Fullscreen</button>' +
-      '<button class="btn sm" data-cam="snapshot">◉ Snapshot</button>' +
-      "</div></div>" +
-      '<div class="cam-config">' +
-      '<input id="camHost" class="cam-host" type="text" placeholder="ESP32-CAM IP (e.g. 192.168.1.101)" value="' + UI.safe(host) + '" spellcheck="false" />' +
-      '<input id="camPort" class="cam-port" type="number" min="1" max="65535" placeholder="81" value="' + (port || "") + '" />' +
-      '<button class="btn primary sm" id="camConnect" data-cam="connect">▶ Connect</button>' +
-      "</div>" +
-      '<div class="camera-panel" id="cameraArea">' +
-      '<div class="placeholder cam-placeholder" id="camPlaceholder">' +
-      '<div class="cam-icon">📷</div><div><b>NO LIVE STREAM</b></div>' +
-      '<div>Enter the ESP32-CAM IP above and press Connect</div>' +
-      '<div style="margin-top:8px"><span class="badge err">Camera not connected</span></div>' +
-      "</div>" +
-      '<img class="camera-feed hidden" id="cameraFeed" alt="ESP32-CAM live stream" />' +
-      "</div></div>"
-    );
+  // ===================== CAMERA / YOLO STREAM =====================
+  function showVisionStream() {
+    const img = document.getElementById("roverStream");
+    const ph = document.getElementById("cameraPlaceholder");
+    if (!img) return;
+
+    if (ph) {
+      const hint = ph.querySelector(".cam-hint");
+      if (hint) hint.textContent = "Connecting to vision service…";
+    }
+
+    img.onload = function () {
+      img.classList.remove("hidden");
+      if (ph) ph.classList.add("hidden");
+    };
+
+    img.onerror = function () {
+      img.classList.add("hidden");
+      if (ph) {
+        ph.classList.remove("hidden");
+        const hint = ph.querySelector(".cam-hint");
+        if (hint) {
+          hint.textContent =
+            "Vision offline — run vision_service.py (http://127.0.0.1:5001/stream)";
+        }
+      }
+    };
+
+    // Cache-bust so refresh works
+    img.src = VISION_STREAM_URL + "?" + Date.now();
   }
 
-  // Resolve the current camera address from the editable fields / settings.
-  function camAddress() {
-    const set = (window.AppState && window.AppState.settings) || {};
-    let host = (document.getElementById("camHost") && document.getElementById("camHost").value.trim()) || set.esp32Host || "";
-    const portEl = document.getElementById("camPort");
-    const port = parseInt(portEl && portEl.value, 10) || set.esp32Port || 81;
-    if (!host) return null;
-    return { host: host.replace(/^https?:\/\//i, "").split("/")[0], port: port, query: encodeURIComponent(host) + "&port=" + port };
-  }
+  function wireCameraButtons() {
+    const img = document.getElementById("roverStream");
 
-  // Persist the edited CAM address into the shared settings (same source as Settings page).
-  function saveCamAddress() {
-    const set = window.AppState.settings || (window.AppState.settings = {});
-    const hostEl = document.getElementById("camHost");
-    const portEl = document.getElementById("camPort");
-    if (hostEl) set.esp32Host = hostEl.value.trim();
-    if (portEl) set.esp32Port = parseInt(portEl.value, 10) || 81;
-    window.persistSettings();
-  }
+    const btnRefresh = document.getElementById("btnRefreshStream");
+    if (btnRefresh) {
+      btnRefresh.addEventListener("click", () => {
+        showVisionStream();
+        if (window.toast) toast.info("Refreshing stream…");
+      });
+    }
 
-  // Toggle the live feed / placeholder based on camera state.
-  function setCamStatus(connected) {
-    const feed = document.getElementById("cameraFeed");
-    const ph = document.getElementById("camPlaceholder");
-    if (!feed || !ph) return;
-    feed.classList.toggle("hidden", !connected);
-    ph.classList.toggle("hidden", connected);
-    const b = ph && ph.querySelector(".badge");
-    if (connected) {
-      const addr = camAddress();
-      feed.src = "/api/camera/stream?host=" + addr.query;
-      if (b) { b.className = "badge succ"; b.innerHTML = '<span class="dot dot-online"></span>Live · ' + addr.host; }
-      if (ph) ph.querySelector("b").textContent = "LIVE STREAM";
-    } else {
-      feed.removeAttribute("src");
-      if (b) { b.className = "badge err"; b.textContent = "Camera not connected"; }
-      if (ph) ph.querySelector("b").textContent = "NO LIVE STREAM";
+    const btnFs = document.getElementById("btnFullscreen");
+    if (btnFs && img) {
+      btnFs.addEventListener("click", () => {
+        if (img.requestFullscreen) {
+          img.requestFullscreen().catch(() => {});
+        } else if (img.webkitRequestFullscreen) {
+          img.webkitRequestFullscreen();
+        }
+      });
+    }
+
+    const btnSnap = document.getElementById("btnSnapshot");
+    if (btnSnap && img) {
+      btnSnap.addEventListener("click", () => {
+        try {
+          if (img.classList.contains("hidden") || !img.naturalWidth) {
+            if (window.toast) toast.error("No stream to capture");
+            return;
+          }
+          const c = document.createElement("canvas");
+          c.width = img.naturalWidth || 640;
+          c.height = img.naturalHeight || 480;
+          c.getContext("2d").drawImage(img, 0, 0);
+          const a = document.createElement("a");
+          a.href = c.toDataURL("image/jpeg", 0.92);
+          a.download = "sentinel-snapshot-" + Date.now() + ".jpg";
+          a.click();
+        } catch (e) {
+          console.error(e);
+          if (window.toast) toast.error("Snapshot failed");
+        }
+      });
     }
   }
 
-  function connectCamera() {
-    const addr = camAddress();
-    if (!addr) { toast.error("Enter an ESP32-CAM IP address first"); return; }
-    saveCamAddress();
-    setCamStatus(true);
-    toast.info("Connecting to camera at " + addr.host + ":" + addr.port + "…");
-    document.getElementById("cameraFeed").addEventListener(
-      "error",
-      function onErr() {
-        this.removeEventListener("error", onErr);
-        setCamStatus(false);
-        toast.error("Cannot reach camera at " + addr.host + ":" + addr.port);
-      },
-      { once: true }
-    );
-  }
+  // ===================== WIRE EVENTS =====================
+  function wire() {
+      // ---- Direction pad: invert L/R + press-and-hold ----
+    function mapDirectionCmd(raw) {
+      // Fix inverted left/right on the robot
+      if (raw === "LEFT") return "RIGHT";
+      if (raw === "RIGHT") return "LEFT";
+      return raw;
+    }
 
-  function snapshotCamera() {
-    const addr = camAddress();
-    if (!addr) { toast.error("Enter an ESP32-CAM IP address first"); return; }
-    saveCamAddress();
-    window.open("/api/camera/snapshot?host=" + addr.query, "_blank");
-  }
+    function isHoldDriveCmd(cmd) {
+      return ["FORWARD", "REVERSE", "LEFT", "RIGHT"].includes(cmd);
+    }
 
-  function fullscreenCamera() {
-    const feed = document.getElementById("cameraFeed");
-    if (!feed || feed.classList.contains("hidden")) { toast.info("Connect the camera first"); return; }
-    if (feed.requestFullscreen) feed.requestFullscreen();
-    else toast.info("Fullscreen not supported");
-  }
+    function bindHoldButton(btn) {
+      const raw = btn.dataset.cmd;
+      if (!raw) return;
 
-  function telemetryCard(label, id, suffix) {
-    return (
-      '<div class="telemetry">' +
-      '<div class="t-label">' + label + "</div>" +
-      '<div class="t-body" id="' + id + '">' + UI.teleValue(null, suffix) + "</div>" +
-      "</div>"
-    );
-  }
-
-  function patrolPanel() {
-    return (
-      '<div class="panel"><div class="panel-head"><span class="panel-title">Patrol Mode</span></div>' +
-      '<div id="patrolBody">' +
-      '<div class="status-row"><span class="lbl">Status</span><span class="val" id="patrolStatus">○ Inactive</span></div>' +
-      '<div class="status-row"><span class="lbl">Started</span><span class="val" id="patrolStarted">--</span></div>' +
-      '<div class="status-row"><span class="lbl">State</span><span class="val" id="patrolState">--</span></div>' +
-      '<div class="status-row"><span class="lbl">Sensors</span><span class="val" style="color:var(--text-3)">Awaiting sensor data</span></div>' +
-      '<div style="display:flex;gap:10px;margin-top:12px">' +
-      '<button class="btn primary wide" data-command="START_PATROL" id="startPatrol">Start Patrol</button>' +
-      '<button class="btn wide" data-command="STOP_PATROL" id="stopPatrol">Stop Patrol</button>' +
-      "</div>" +
-      '<div style="margin-top:10px;font-size:11px;color:var(--text-3)">Future: route, waypoints, intrusion & object detection.</div>' +
-      "</div>" +
-      "</div>"
-    );
-  }
-
-  // Wire handlers once (event delegation so re-render is safe).
-  function wire(el) {
-    el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-command]")) {
-        const btn = e.target.closest("[data-command]");
-        UI.runCommand(btn.dataset.command, { button: btn });
+      // STOP stays click-only
+      if (raw === "STOP") {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          sendRoverCommand("STOP");
+        });
+        return;
       }
-      const cam = e.target.closest("[data-cam]");
-      if (cam) {
-        const kind = cam.dataset.cam;
-        if (kind === "connect") connectCamera();
-        else if (kind === "snapshot") snapshotCamera();
-        else if (kind === "fullscreen") fullscreenCamera();
-      }
-    });
-    // Support keyboard shortcut: space = stop (when not typing in an input)
-    el.addEventListener("keydown", (e) => {
-      return; // handled globally in app
-    });
+
+      if (!isHoldDriveCmd(raw)) return;
+
+      let held = false;
+
+      const start = (e) => {
+        e.preventDefault();
+        if (held) return;
+        held = true;
+        btn.classList.add("active");
+        sendRoverCommand(mapDirectionCmd(raw));
+      };
+
+      const end = (e) => {
+        if (e) e.preventDefault();
+        if (!held) return;
+        held = false;
+        btn.classList.remove("active");
+        sendRoverCommand("STOP");
+      };
+
+      // Mouse
+      btn.addEventListener("mousedown", start);
+      btn.addEventListener("mouseup", end);
+      btn.addEventListener("mouseleave", end);
+
+      // Touch
+      btn.addEventListener("touchstart", start, { passive: false });
+      btn.addEventListener("touchend", end, { passive: false });
+      btn.addEventListener("touchcancel", end, { passive: false });
+
+      // Avoid context menu on long-press (mobile)
+      btn.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+
+    document.querySelectorAll(".dpad-btn").forEach(bindHoldButton);
+
+    const slider = document.getElementById("speedSlider");
+    const speedValue = document.getElementById("speedValue");
+
+    if (slider) {
+      slider.addEventListener("input", () => {
+        currentSpeedPercent = Number(slider.value);
+        if (speedValue) speedValue.textContent = currentSpeedPercent + "%";
+        const teleSpeed = document.getElementById("teleSpeed");
+        if (teleSpeed) teleSpeed.textContent = currentSpeedPercent + "%";
+      });
+
+      slider.addEventListener("change", () => {
+        const pwm = Math.round((currentSpeedPercent / 100) * 255);
+        sendRoverCommand("SET_SPEED", pwm);
+      });
+    }
+
+    const btnStart = document.getElementById("btnStartPatrol");
+    const btnStop = document.getElementById("btnStopPatrol");
+    if (btnStart) {
+      btnStart.addEventListener("click", () => sendRoverCommand("START_PATROL"));
+    }
+    if (btnStop) {
+      btnStop.addEventListener("click", () => sendRoverCommand("STOP_PATROL"));
+    }
+
+    const btnEmergency = document.getElementById("btnEmergency");
+    if (btnEmergency) {
+      btnEmergency.addEventListener("click", () => {
+        sendRoverCommand("STOP_ALL");
+        if (window.toast) toast.error("Emergency Stop triggered");
+      });
+    }
+
+    wireCameraButtons();
+  }
+
+  // ===================== SEND COMMAND =====================
+  function sendRoverCommand(command, speed = null) {
+    const payload = { command };
+
+    if (["FORWARD", "REVERSE", "LEFT", "RIGHT"].includes(command)) {
+      payload.speed = Math.round((currentSpeedPercent / 100) * 255);
+    }
+
+    if (command === "SET_SPEED" && speed !== null) {
+      payload.speed = speed;
+    }
+
+    if (!window.api || typeof api.sendCommand !== "function") {
+      console.error("api.sendCommand missing");
+      if (window.toast) toast.error("API not ready");
+      return;
+    }
+
+    api
+      .sendCommand(payload)
+      .then((res) => {
+        if (res.success) {
+          if (command === "START_PATROL") {
+            updateTelemetry({ motion: "PATROL", patrol: true });
+          } else if (
+            command === "STOP_PATROL" ||
+            command === "STOP" ||
+            command === "STOP_ALL"
+          ) {
+            updateTelemetry({ motion: "STOP", patrol: false });
+          } else if (["FORWARD", "REVERSE", "LEFT", "RIGHT"].includes(command)) {
+            updateTelemetry({ motion: command });
+          }
+        } else {
+          if (window.toast) toast.error(res.reason || "Command failed");
+        }
+      })
+      .catch((e) => {
+        if (window.toast) toast.error("Failed to send command");
+        console.error(e);
+      });
+  }
+
+  // ===================== TELEMETRY / STATE =====================
+  function updateTelemetry(data = {}) {
+    const s = window.AppState || {};
+
+    const distance = data.distance ?? s.rover?.distance ?? "--";
+    const motion = data.motion ?? s.rover?.state ?? s.rover?.motion ?? "STOP";
+    const patrol = data.patrol ?? s.rover?.patrol ?? false;
+    const mode = data.mode ?? s.mode ?? "--";
+    const esp = s.esp32?.online ? "ONLINE" : "OFFLINE";
+
+    const el = (id) => document.getElementById(id);
+
+    if (el("teleDistance")) {
+      el("teleDistance").textContent =
+        distance + (distance !== "--" ? " cm" : "");
+    }
+    if (el("teleMotion")) el("teleMotion").textContent = motion;
+    if (el("teleSpeed")) el("teleSpeed").textContent = currentSpeedPercent + "%";
+    if (el("telePatrol")) el("telePatrol").textContent = patrol ? "ACTIVE" : "OFF";
+    if (el("teleEsp")) el("teleEsp").textContent = esp;
+    if (el("teleMode")) el("teleMode").textContent = mode;
+
+    if (el("roverModeChip")) el("roverModeChip").textContent = "MODE " + mode;
+    if (el("roverMotionChip")) el("roverMotionChip").textContent = motion;
   }
 
   function refresh() {
-    const el = host();
-    if (!el.classList.contains("active")) render();
-    // status badge
-    const s = window.AppState;
-    const badgeEl = document.getElementById("roverStatusBadge");
-    if (badgeEl) {
-      const st = s.rover.status;
-      badgeEl.innerHTML = UI.badge(st, st.toUpperCase());
+    updateTelemetry();
+
+    const img = document.getElementById("roverStream");
+    if (img && (!img.src || img.classList.contains("hidden"))) {
+      showVisionStream();
     }
-    // telemetry
-    setTele("rover-battery", s.rover.battery, "%");
-    setTele("rover-signal", s.rover.signal, " dBm");
-    setTele("rover-speed", s.rover.speed, " cm/s");
-    setTele("rover-distance", s.rover.distance, " cm");
-    setTele("rover-temp", s.rover.temperature, " °C");
-    setTele("rover-latency", s.rover.latency, " ms");
-    setText("roverModeVal", s.mode);
-    setText("roverConnVal", s.connection.esp32 ? "● Connected" : "○ Offline");
-
-    // patrol
-    const p = s.rover.patrol;
-    setText("patrolStatus", p.active ? "● PATROL ACTIVE" : "○ Inactive");
-    setText("patrolStarted", p.started ? new Date(p.started).toLocaleTimeString() : "--");
-    setText("patrolState", p.state || "--");
   }
 
-  function setTele(id, v, suffix) {
-    const node = document.getElementById(id);
-    if (node) node.innerHTML = UI.teleValue(v, suffix);
-  }
-  function setText(id, v) {
-    const node = document.getElementById(id);
-    if (node) node.textContent = v == null ? "--" : v;
-  }
-  function isActive() {
-    return document.getElementById("page-sentinel").classList.contains("active");
-  }
-
-  // Called on first activation
-  EventBus.on("nav:page", (page) => {
-    if (page === "sentinel") {
-      const el = host();
-      if (!el.hasChildNodes() || !el.querySelector(".mpad")) {
-        render();
-        wire(el);
-      } else if (!el.classList.contains("active")) {
-        // already rendered, ensure wired (idempotent by delegation)
-        wire(el);
-      }
+  // ===================== EVENT BUS =====================
+  if (window.EventBus) {
+    EventBus.on("system:update", () => {
       refresh();
-    }
-  });
+    });
 
-  // Refresh telemetry when rover updates.
-  EventBus.on("rover:update", () => {
-    if (host().classList.contains("active")) refresh();
-  });
+    EventBus.on("nav:page", (page) => {
+      if (page === "sentinel") {
+        const el = host();
+        if (!el) return;
+        if (!el.querySelector(".sentinel-grid")) {
+          render();
+        } else {
+          refresh();
+          showVisionStream();
+        }
+      }
+    });
+  }
 
-  render();
-  wire(host());
+  // Initial render if page already active
+  if (document.getElementById("page-sentinel")?.classList.contains("active")) {
+    render();
+  }
 })();
