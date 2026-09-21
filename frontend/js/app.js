@@ -330,6 +330,7 @@
     EventBus.on("settings:changed", refresh);
   }
 
+
   document.addEventListener("DOMContentLoaded", init);
   if (document.readyState !== "loading") setTimeout(init, 0);
 })();

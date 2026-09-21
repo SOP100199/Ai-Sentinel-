@@ -11,8 +11,6 @@ if (envResult.error) {
 } else {
   console.log("[ENV] Loaded from", path.join(__dirname, ".env"));
 }
-console.log("[ENV] ESP32_HOST =", process.env.ESP32_HOST || "(default)");
-console.log("[ENV] IOT_ESP32_HOST =", process.env.IOT_ESP32_HOST || "(default)");
 
 const express = require("express");
 const http = require("http");
@@ -36,7 +34,8 @@ const CONFIG = {
     enabled: process.env.ESP32_ENABLED !== "0",
     host: process.env.ESP32_HOST || "10.67.169.207",
     port: Number(process.env.ESP32_PORT || 80),
-    apiKey: process.env.ESP32_API_KEY || "",
+    // MUST match firmware: const char* API_KEY = "CHANGE_THIS_SECRET";
+    apiKey: process.env.ESP32_API_KEY || "CHANGE_THIS_SECRET",
     timeout: Number(process.env.ESP32_TIMEOUT_MS || 2500),
   },
 
@@ -56,6 +55,11 @@ const CONFIG = {
     enabled: process.env.TTS_ENABLED !== "0",
   },
 };
+
+console.log("[ENV] ESP32_HOST    =", CONFIG.esp32.host);
+console.log("[ENV] ESP32_API_KEY =", CONFIG.esp32.apiKey ? "(set)" : "(EMPTY)");
+console.log("[ENV] IOT_ESP32_HOST =", process.env.IOT_ESP32_HOST || "(default)");
+console.log("[ENV] DEMO          =", CONFIG.demoMode ? "ON" : "OFF");
 
 // ============================================================
 // IOT ESP32
@@ -98,7 +102,7 @@ const AUTHORIZED_USERS = new Set(
   String(process.env.AUTHORIZED_USERS || "Aditya,Pavan,Sharmila,SOP")
     .split(",")
     .map((x) => x.trim().toLowerCase())
-    .filter(Boolean),
+    .filter(Boolean)
 );
 
 // ============================================================
@@ -116,11 +120,6 @@ function normalizeMode(mode) {
   if (m === "IOT") return MODES.IOT;
   if (m === "COMPANION" || m === "ASSISTANT" || m === "MANUAL") return MODES.COMPANION;
   return MODES.COMPANION;
-}
-
-function setMode(nextMode) {
-  state.mode = normalizeMode(nextMode);
-  return state.mode;
 }
 
 // ============================================================
@@ -208,7 +207,7 @@ async function checkESP32(force = false) {
   try {
     const res = await fetch(
       `http://${CONFIG.esp32.host}:${CONFIG.esp32.port}/api/status`,
-      { signal: controller.signal },
+      { signal: controller.signal }
     );
     clearTimeout(timer);
 
@@ -223,6 +222,7 @@ async function checkESP32(force = false) {
     state.esp32.telemetry = data;
     if (data.distance != null) state.rover.distance = data.distance;
     if (data.motion) state.rover.motion = data.motion;
+    if (data.mode) state.rover.mode = data.mode;
     return state.esp32.online;
   } catch {
     clearTimeout(timer);
@@ -232,6 +232,10 @@ async function checkESP32(force = false) {
 }
 
 async function sendESP32Command(command, speed = null) {
+  if (!CONFIG.esp32.enabled) {
+    return { success: false, reason: "ESP32 disabled in config" };
+  }
+
   const online = await checkESP32(true);
   if (!online) {
     return { success: false, reason: "ESP32 is offline" };
@@ -239,27 +243,54 @@ async function sendESP32Command(command, speed = null) {
 
   try {
     let url = `http://${CONFIG.esp32.host}:${CONFIG.esp32.port}/control?cmd=${encodeURIComponent(command)}`;
-    if (speed !== null && speed !== undefined) {
-      url += `&speed=${encodeURIComponent(speed)}`;
+    if (speed !== null && speed !== undefined && !Number.isNaN(Number(speed))) {
+      url += `&speed=${encodeURIComponent(Number(speed))}`;
     }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CONFIG.esp32.timeout);
 
     const res = await fetch(url, {
       method: "GET",
-      headers: { "X-API-Key": CONFIG.esp32.apiKey },
+      headers: {
+        "X-API-Key": CONFIG.esp32.apiKey,
+      },
+      signal: controller.signal,
     });
+    clearTimeout(timer);
+
+    const bodyText = await res.text();
+    console.log("[ESP32]", command, "→", res.status, bodyText);
+
+    let data = {};
+    try {
+      data = JSON.parse(bodyText);
+    } catch (_) {}
 
     if (!res.ok) {
-      return { success: false, reason: `ESP32 HTTP ${res.status}` };
+      return {
+        success: false,
+        reason: data.reason || `ESP32 HTTP ${res.status}`,
+      };
     }
-    return { success: true };
+
+    if (data.success === false) {
+      return {
+        success: false,
+        reason: data.reason || "ESP32 rejected command",
+      };
+    }
+
+    return { success: true, data };
   } catch (err) {
     state.esp32.online = false;
-    return { success: false, reason: err.message };
+    console.error("[ESP32] error:", err.message);
+    return { success: false, reason: err.message || "ESP32 request failed" };
   }
 }
 
 // ============================================================
-// TTS → ESP32
+// TTS → ESP32 (optional; firmware may not implement /speak)
 // ============================================================
 function speakOnESP32(text) {
   return new Promise((resolve) => {
@@ -273,12 +304,15 @@ function speakOnESP32(text) {
       path: `/speak?text=${encoded}`,
       method: "GET",
       timeout: CONFIG.esp32.timeout,
+      headers: {
+        "X-API-Key": CONFIG.esp32.apiKey,
+      },
     };
 
     const req = http.request(options, (res) => {
       res.on("data", () => {});
       res.on("end", () =>
-        resolve(res.statusCode >= 200 && res.statusCode < 300),
+        resolve(res.statusCode >= 200 && res.statusCode < 300)
       );
     });
 
@@ -445,7 +479,7 @@ async function askOllama(question, history = []) {
         keep_alive: "30m",
         options: {
           temperature: 0.3,
-          num_predict: 40,
+          num_predict: 1000,
           top_p: 0.9,
         },
       }),
@@ -754,7 +788,7 @@ async function processVoiceCommand({ source = "voice", text = "", history = [] }
     message = intentRouter.confirmationMessage(
       intentObj,
       result.success,
-      result.reason,
+      result.reason
     );
   }
 
@@ -844,6 +878,7 @@ async function processCommand({
   let result = { success: false, reason: "Unknown command" };
 
   if (CONFIG.demoMode) {
+    console.warn("[DEMO] Command not sent to hardware:", cmd);
     result = { success: true };
   } else if (IOT_COMMANDS.has(cmd)) {
     let iotCmd = cmd;
@@ -898,7 +933,7 @@ let lastSecurityAlert = 0;
 async function handleVisionEvent(payload) {
   const detections = Array.isArray(payload.detections) ? payload.detections : [];
   const persons = detections.filter(
-    (d) => String(d.class || "person").toLowerCase() === "person",
+    (d) => String(d.class || "person").toLowerCase() === "person"
   );
 
   const authorized = [];
@@ -976,7 +1011,6 @@ app.get("/api/health", async (req, res) => {
   });
 });
 
-
 app.get("/api/vision/stream", (req, res) => {
   const port = Number(process.env.VISION_PORT || 5001);
   const proxy = http.request(
@@ -997,8 +1031,6 @@ app.get("/api/vision/stream", (req, res) => {
   req.on("close", () => proxy.destroy());
   proxy.end();
 });
-
-
 
 app.get("/api/status", (req, res) => {
   res.json({ success: true, ...state });
@@ -1071,7 +1103,7 @@ app.get("/api/camera/stream", async (req, res) => {
     res.setHeader(
       "Content-Type",
       response.headers.get("content-type") ||
-        "multipart/x-mixed-replace; boundary=frame",
+        "multipart/x-mixed-replace; boundary=frame"
     );
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "close");

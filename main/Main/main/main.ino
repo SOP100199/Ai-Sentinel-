@@ -464,6 +464,16 @@ void setup() {
   server.on("/api/status", handleStatus);
   server.on("/control", handleControl);
   server.begin();
+    Serial.println("MOTOR TEST 2s...");
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+  ledcWrite(ENA, 200);
+  ledcWrite(ENB, 200);
+  delay(2000);
+  stopAll();
+  Serial.println("MOTOR TEST done");
   Serial.println("Ready — START_PATROL = continuous drive");
 }
 
